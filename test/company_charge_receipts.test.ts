@@ -88,7 +88,11 @@ test("sends once per new eligible charge on an existing donation, even across co
   expect(sendMail.mock.calls.map(([message]) => message.attachments[1].filename).sort()).toEqual(expected.map((id) => `kvittering-${id}.pdf`));
   for (const [message] of sendMail.mock.calls) {
     expect(message).toMatchObject({ to: recipientEmail, bcc: bccEmail });
+    const intro = "Dette er en bekræftelse på, at vi har modtaget pengene på vores konto og vedhæftet finder du/I en regnskabsvenlig kvittering.";
+    expect(message.html).toContain(intro);
+    expect(message.html.indexOf(intro)).toBeLessThan(message.html.indexOf("Betalingsoplysninger"));
     expect(message.html).toContain("Test &amp; Co &lt;ApS&gt;");
+    expect(message.text.startsWith(`${intro}\n\nKvittering for donation\n`)).toBe(true);
     const lines = message.text.split("\n").map((line: string) => line.trim());
     const heading = lines.indexOf("Global sundhed og fattigdom");
     expect(heading).toBeGreaterThanOrEqual(0);

@@ -34,6 +34,8 @@ const year = new Intl.DateTimeFormat("da-DK", {
 });
 const logoCid = "company-receipt-logo@giveffektivt.dk";
 const rule = "1.5px solid #111";
+const emailIntro =
+  "Dette er en bekræftelse på, at vi har modtaget pengene på vores konto og vedhæftet finder du/I en regnskabsvenlig kvittering.";
 const thankYou = "Af hjertet tak.";
 const amountStyle: CSSProperties = {
   textAlign: "right",
@@ -131,6 +133,7 @@ function ReceiptEmail({
         <div
           style={{ maxWidth: 540, margin: "0 auto", padding: "28px 24px 54px" }}
         >
+          <p style={{ margin: "0 0 20px" }}>{emailIntro}</p>
           <img
             src={logoSrc}
             width="270"
@@ -300,6 +303,8 @@ export async function renderCompanyReceipt(
     />,
   );
   const text = [
+    emailIntro,
+    "",
     receipt.title,
     `Dato: ${receipt.date}`,
     `Reference: ${receipt.reference}`,
