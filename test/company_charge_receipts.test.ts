@@ -34,7 +34,7 @@ async function setUpCharges() {
     const unmatched = await donate(db, "not-found@example.com", "12345678");
     await db.query("update donation set created_at = now() - interval '1 year' where id = $1", [company.id]);
     const charge = (donationId: string, status = ChargeStatus.Charged) =>
-      insertChargeWithCreatedAt(db, { donation_id: donationId, created_at: new Date(Date.now() - 1000), status });
+      insertChargeWithCreatedAt(db, { donation_id: donationId, created_at: new Date("2025-11-20T23:30:00Z"), status });
     const historic = await charge(company.id);
     await db.query("update charge set company_receipt_status = 'skipped' where id = $1", [historic.id]);
     const first = await charge(company.id);
@@ -85,23 +85,17 @@ test("sends once per new eligible charge on an existing donation, even across co
   await sendCompanyChargeReceipts();
   expect(lookup).not.toHaveBeenCalled();
   expect(sendMail).toHaveBeenCalledTimes(2);
-  expect(sendMail.mock.calls.map(([message]) => message.attachments[1].filename).sort()).toEqual(expected.map((id) => `kvittering-${id}.pdf`));
+  expect(sendMail.mock.calls.map(([message]) => message.attachments[0].filename).sort()).toEqual(expected.map((id) => `kvittering-${id}.pdf`));
+  const thankYou = "Tusind tak for jeres gavmilde donation på 500,00\u00a0kr. den 21. november 2025. Dette er en bekræftelse på, at vi har modtaget pengene på vores konto og vedhæftet finder du/I en regnskabsvenlig kvittering.";
   for (const [message] of sendMail.mock.calls) {
     expect(message).toMatchObject({ to: recipientEmail, bcc: bccEmail });
-    const intro = "Dette er en bekræftelse på, at vi har modtaget pengene på vores konto og vedhæftet finder du/I en regnskabsvenlig kvittering.";
-    expect(message.html).toContain(intro);
-    expect(message.html.indexOf(intro)).toBeLessThan(message.html.indexOf("Betalingsoplysninger"));
-    expect(message.html).toContain("Test &amp; Co &lt;ApS&gt;");
-    expect(message.text.startsWith(`${intro}\n\nKvittering for donation\n`)).toBe(true);
-    const lines = message.text.split("\n").map((line: string) => line.trim());
-    const heading = lines.indexOf("Global sundhed og fattigdom");
-    expect(heading).toBeGreaterThanOrEqual(0);
-    expect(lines.slice(heading + 1, heading + 3)).toEqual([
-      expect.stringMatching(/^Myggenet mod malaria: 275,00\b/),
-      expect.stringMatching(/^Medicin mod malaria: 200,00\b/),
-    ]);
-    expect(lines).toEqual(expect.arrayContaining([expect.stringMatching(/^Giv Effektivts arbejde og vækst: 25,00\b/)]));
-    expect(message.attachments[1].content.subarray(0, 4).toString()).toBe("%PDF");
+    expect(message.text).toBe(`Kære Test & Co <ApS>\n\n${thankYou}\n\nVenlig hilsen,\nUlrik Johnsen\nDirektør i Giv Effektivt`);
+    expect(message.html).toContain("<p>Kære Test &amp; Co &lt;ApS&gt;</p>");
+    expect(message.html).toContain(thankYou);
+    expect(message.html).not.toContain("Myggenet mod malaria");
+    expect(message.attachments).toHaveLength(1);
+    expect(message.attachments[0].contentType).toBe("application/pdf");
+    expect(message.attachments[0].content.subarray(0, 4).toString()).toBe("%PDF");
   }
 });
 
@@ -133,20 +127,22 @@ test("reuses complete company details and refreshes them after the address is cl
       await sendCompanyChargeReceipts();
     };
     const clearAddress = () => dbExecuteInTransaction((db) => db.query("update donor set address = null where id = $1", [donation.donor_id]));
+    const storedAddress = () => dbExecuteInTransaction(async (db) => {
+      const { rows } = await db.query("select address from donor where id = $1", [donation.donor_id]);
+      return rows[0].address;
+    });
     await pay();
     await pay();
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(await storedAddress()).toBe("Gammel Vej 1");
     await clearAddress();
     await pay();
+    expect(await storedAddress()).toBe("Ny Vej 2");
     await clearAddress();
     await pay();
     await sendCompanyChargeReceipts();
     expect(lookup).toHaveBeenCalledTimes(3);
     expect(sendMail).toHaveBeenCalledTimes(3);
-    const [[first], [cached], [refreshed]] = sendMail.mock.calls;
-    expect(first.text).toContain("Gammel Vej 1");
-    expect(cached.text).toContain("Gammel Vej 1");
-    expect(refreshed.text).toContain("Ny Vej 2");
     expect(alert).toHaveBeenCalledWith(expect.stringContaining("CVR lookup failed"));
   } finally {
     alert.mockRestore();

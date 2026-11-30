@@ -17,12 +17,17 @@ export async function GET(request: Request) {
         { recipient: DonationRecipient.SmartFordelingDyr, amount: 200 },
       ],
     },
-    ["Eksempel ApS", "Eksempelvej 1", "1620 København V", "CVR: 12345678"],
-    true,
+    {
+      name: "Eksempel ApS",
+      address: "Eksempelvej 1",
+      zipcode: "1620",
+      city: "København V",
+      cvr: "12345678",
+    },
   );
 
   if (new URL(request.url).searchParams.get("format") === "pdf") {
-    return new Response(new Uint8Array(receipt.attachments[1].content), {
+    return new Response(new Uint8Array(receipt.attachment.content), {
       headers: { "Content-Type": "application/pdf" },
     });
   }

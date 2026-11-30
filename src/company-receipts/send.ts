@@ -2,7 +2,7 @@ import nodemailer from "nodemailer";
 import { dbExecuteInTransaction } from "src/db/client";
 import { getLargeDonationBcc } from "src/donation/receipt-bcc";
 import { logError } from "src/helpers/ntfy";
-import { companyAddressLines, lookupDanishCompany } from "./cvr";
+import { lookupDanishCompany } from "./cvr";
 import { renderCompanyReceipt } from "./render";
 import {
   getCompanyCharges,
@@ -83,10 +83,7 @@ export async function sendCompanyChargeReceipts() {
         continue;
       }
       if (!company) continue;
-      receipt = await renderCompanyReceipt(
-        charge,
-        companyAddressLines(company),
-      );
+      receipt = await renderCompanyReceipt(charge, company);
     } catch {
       await setStatus("failed");
       await logError(
@@ -104,7 +101,7 @@ export async function sendCompanyChargeReceipts() {
         subject: `${process.env.VERCEL_ENV === "production" ? "" : "DEV: "}${receipt.title} (${charge.short_id})`,
         html: receipt.html,
         text: receipt.text,
-        attachments: receipt.attachments,
+        attachments: [receipt.attachment],
       });
       if (
         !result.accepted.some(
