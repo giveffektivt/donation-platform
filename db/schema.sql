@@ -1211,7 +1211,14 @@ CREATE VIEW giveffektivt.donations_overview_internal AS
  SELECT p.id AS donor_id,
     p.name,
     p.email,
+    p.address,
+    p.postcode,
+    p.city,
+    p.country,
     p.tin,
+    p.birthday,
+    p.created_at AS donor_created_at,
+    p.updated_at AS donor_updated_at,
     d.id AS donation_id,
     d.frequency,
     d.amount,
@@ -1234,6 +1241,7 @@ CREATE VIEW giveffektivt.donations_overview_internal AS
     c.status,
     c.retry,
     c.gateway_metadata AS charge_gateway_metadata,
+    c.company_receipt_status,
     c.created_at AS charged_at,
     c.updated_at AS charge_updated_at
    FROM ((giveffektivt.donor p
@@ -1250,7 +1258,14 @@ CREATE VIEW giveffektivt.charged_donations_internal AS
  SELECT donor_id,
     name,
     email,
+    address,
+    postcode,
+    city,
+    country,
     tin,
+    birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -1271,6 +1286,7 @@ CREATE VIEW giveffektivt.charged_donations_internal AS
     status,
     retry,
     charge_gateway_metadata,
+    company_receipt_status,
     charged_at,
     charge_updated_at
    FROM giveffektivt.donations_overview_internal d
@@ -1313,7 +1329,14 @@ CREATE VIEW giveffektivt.charged_memberships_internal AS
  SELECT donor_id,
     name,
     email,
+    address,
+    postcode,
+    city,
+    country,
     tin,
+    birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -1334,6 +1357,7 @@ CREATE VIEW giveffektivt.charged_memberships_internal AS
     status,
     retry,
     charge_gateway_metadata,
+    company_receipt_status,
     charged_at,
     charge_updated_at
    FROM giveffektivt.donations_overview_internal d
@@ -1908,9 +1932,31 @@ CREATE VIEW giveffektivt.donations_overview WITH (security_barrier='true') AS
             ELSE '***'::text
         END AS email,
         CASE
+            WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN address
+            ELSE '***'::text
+        END AS address,
+        CASE
+            WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN postcode
+            ELSE '***'::text
+        END AS postcode,
+        CASE
+            WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN city
+            ELSE '***'::text
+        END AS city,
+        CASE
+            WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN country
+            ELSE '***'::text
+        END AS country,
+        CASE
             WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN tin
             ELSE '***'::text
         END AS tin,
+        CASE
+            WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN birthday
+            ELSE NULL::date
+        END AS birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -1937,6 +1983,10 @@ CREATE VIEW giveffektivt.donations_overview WITH (security_barrier='true') AS
             WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN charge_gateway_metadata
             ELSE NULL::jsonb
         END AS charge_gateway_metadata,
+        CASE
+            WHEN pg_has_role(CURRENT_USER, 'reader_sensitive'::name, 'member'::text) THEN company_receipt_status
+            ELSE NULL::text
+        END AS company_receipt_status,
     charged_at,
     charge_updated_at
    FROM giveffektivt.donations_overview_internal;
@@ -1950,7 +2000,14 @@ CREATE VIEW giveffektivt.charged_donations AS
  SELECT donor_id,
     name,
     email,
+    address,
+    postcode,
+    city,
+    country,
     tin,
+    birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -1971,6 +2028,7 @@ CREATE VIEW giveffektivt.charged_donations AS
     status,
     retry,
     charge_gateway_metadata,
+    company_receipt_status,
     charged_at,
     charge_updated_at
    FROM giveffektivt.donations_overview d
@@ -2012,7 +2070,14 @@ CREATE VIEW giveffektivt.charged_memberships AS
  SELECT donor_id,
     name,
     email,
+    address,
+    postcode,
+    city,
+    country,
     tin,
+    birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -2033,6 +2098,7 @@ CREATE VIEW giveffektivt.charged_memberships AS
     status,
     retry,
     charge_gateway_metadata,
+    company_receipt_status,
     charged_at,
     charge_updated_at
    FROM giveffektivt.donations_overview d
@@ -2049,7 +2115,14 @@ CREATE VIEW giveffektivt.charged_or_created_donations AS
  SELECT donor_id,
     name,
     email,
+    address,
+    postcode,
+    city,
+    country,
     tin,
+    birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -2070,6 +2143,7 @@ CREATE VIEW giveffektivt.charged_or_created_donations AS
     status,
     retry,
     charge_gateway_metadata,
+    company_receipt_status,
     charged_at,
     charge_updated_at
    FROM giveffektivt.donations_overview_internal d
@@ -3106,7 +3180,14 @@ CREATE VIEW giveffektivt.schedule_memberships_charges AS
  SELECT donor_id,
     name,
     email,
+    address,
+    postcode,
+    city,
+    country,
     tin,
+    birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -3127,6 +3208,7 @@ CREATE VIEW giveffektivt.schedule_memberships_charges AS
     status,
     retry,
     charge_gateway_metadata,
+    company_receipt_status,
     charged_at,
     charge_updated_at,
     next_year_to_charge_at,
@@ -3138,7 +3220,14 @@ CREATE VIEW giveffektivt.schedule_memberships_charges AS
    FROM ( SELECT DISTINCT ON (d.donation_id) d.donor_id,
             d.name,
             d.email,
+            d.address,
+            d.postcode,
+            d.city,
+            d.country,
             d.tin,
+            d.birthday,
+            d.donor_created_at,
+            d.donor_updated_at,
             d.donation_id,
             d.frequency,
             d.amount,
@@ -3159,6 +3248,7 @@ CREATE VIEW giveffektivt.schedule_memberships_charges AS
             d.status,
             d.retry,
             d.charge_gateway_metadata,
+            d.company_receipt_status,
             d.charged_at,
             d.charge_updated_at,
             ((make_date(((EXTRACT(year FROM CURRENT_DATE))::integer + 1), 4, 5) + (d.charged_at)::time without time zone))::timestamp with time zone AS next_year_to_charge_at

@@ -59,7 +59,14 @@ select
     p.id as donor_id,
     p.name,
     p.email,
+    p.address,
+    p.postcode,
+    p.city,
+    p.country,
     p.tin,
+    p.birthday,
+    p.created_at as donor_created_at,
+    p.updated_at as donor_updated_at,
     d.id as donation_id,
     d.frequency,
     d.amount,
@@ -95,6 +102,7 @@ select
     c.status,
     c.retry,
     c.gateway_metadata as charge_gateway_metadata,
+    c.company_receipt_status,
     c.created_at as charged_at,
     c.updated_at as charge_updated_at
 from
@@ -118,9 +126,31 @@ select
         else '***'
     end as email,
     case
+        when pg_has_role(current_user, 'reader_sensitive', 'member') then address
+        else '***'
+    end as address,
+    case
+        when pg_has_role(current_user, 'reader_sensitive', 'member') then postcode
+        else '***'
+    end as postcode,
+    case
+        when pg_has_role(current_user, 'reader_sensitive', 'member') then city
+        else '***'
+    end as city,
+    case
+        when pg_has_role(current_user, 'reader_sensitive', 'member') then country
+        else '***'
+    end as country,
+    case
         when pg_has_role(current_user, 'reader_sensitive', 'member') then tin
         else '***'
     end as tin,
+    case
+        when pg_has_role(current_user, 'reader_sensitive', 'member') then birthday
+        else null
+    end as birthday,
+    donor_created_at,
+    donor_updated_at,
     donation_id,
     frequency,
     amount,
@@ -147,6 +177,10 @@ select
         when pg_has_role(current_user, 'reader_sensitive', 'member') then charge_gateway_metadata
         else null
     end as charge_gateway_metadata,
+    case
+        when pg_has_role(current_user, 'reader_sensitive', 'member') then company_receipt_status
+        else null
+    end as company_receipt_status,
     charged_at,
     charge_updated_at
 from
