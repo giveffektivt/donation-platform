@@ -3316,6 +3316,7 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
             a_1.donation_id,
             a_1.cancelled,
             a_1.amount,
+            a_1.method,
             a_1.frequency,
             b_1.bucket
            FROM (( SELECT date_trunc('day'::text, cd.charged_at) AS period,
@@ -3325,6 +3326,7 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
                     cd.donation_id,
                     cd.cancelled,
                     cd.amount,
+                    cd.method,
                         CASE
                             WHEN (EXISTS ( SELECT 1
                                FROM monthly_donations_charged_exactly_once m
@@ -3334,15 +3336,12 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
                    FROM giveffektivt.charged_donations_internal cd) a_1
              JOIN buckets b_1 ON (((a_1.frequency = b_1.frequency) AND (a_1.amount > (b_1.start)::numeric) AND (a_1.amount <= (b_1.stop)::numeric))))
         ), first_time_by_email AS (
-         SELECT DISTINCT ON (charged_donations_internal.email) charged_donations_internal.email,
-            charged_donations_internal.amount,
-            date_trunc('day'::text, charged_donations_internal.charged_at) AS period,
-            charged_donations_internal.charged_at
+         SELECT charged_donations_internal.email,
+            date_trunc('day'::text, min(charged_donations_internal.charged_at)) AS period
            FROM giveffektivt.charged_donations_internal
-          ORDER BY charged_donations_internal.email, charged_donations_internal.charged_at
+          GROUP BY charged_donations_internal.email
         ), first_time_donations AS (
          SELECT first_time_by_email.period,
-            sum(first_time_by_email.amount) AS amount,
             count(1) AS payments
            FROM first_time_by_email
           GROUP BY first_time_by_email.period
@@ -3409,6 +3408,12 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
          SELECT successful_charges.period,
             sum(successful_charges.amount) AS amount,
             count(DISTINCT successful_charges.donation_id) AS payments,
+            sum(successful_charges.amount) FILTER (WHERE (successful_charges.method = 'Credit card'::giveffektivt.payment_method)) AS amount_card,
+            sum(successful_charges.amount) FILTER (WHERE (successful_charges.method = 'MobilePay'::giveffektivt.payment_method)) AS amount_mobilepay,
+            sum(successful_charges.amount) FILTER (WHERE (successful_charges.method = 'Bank transfer'::giveffektivt.payment_method)) AS amount_bank,
+            count(DISTINCT successful_charges.donation_id) FILTER (WHERE (successful_charges.method = 'Credit card'::giveffektivt.payment_method)) AS payments_card,
+            count(DISTINCT successful_charges.donation_id) FILTER (WHERE (successful_charges.method = 'MobilePay'::giveffektivt.payment_method)) AS payments_mobilepay,
+            count(DISTINCT successful_charges.donation_id) FILTER (WHERE (successful_charges.method = 'Bank transfer'::giveffektivt.payment_method)) AS payments_bank,
             successful_charges.frequency,
             successful_charges.bucket
            FROM successful_charges
@@ -3417,10 +3422,16 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
          SELECT s.period,
             sum(s.amount) AS amount,
             count(DISTINCT s.donation_id) AS payments,
+            sum(s.amount) FILTER (WHERE (s.method = 'Bank transfer'::giveffektivt.payment_method)) AS amount_bank,
+            sum(s.amount) FILTER (WHERE (s.method = 'Credit card'::giveffektivt.payment_method)) AS amount_card,
+            sum(s.amount) FILTER (WHERE (s.method = 'MobilePay'::giveffektivt.payment_method)) AS amount_mobilepay,
+            count(DISTINCT s.donation_id) FILTER (WHERE (s.method = 'Bank transfer'::giveffektivt.payment_method)) AS payments_bank,
+            count(DISTINCT s.donation_id) FILTER (WHERE (s.method = 'Credit card'::giveffektivt.payment_method)) AS payments_card,
+            count(DISTINCT s.donation_id) FILTER (WHERE (s.method = 'MobilePay'::giveffektivt.payment_method)) AS payments_mobilepay,
             s.frequency,
             s.bucket
            FROM (successful_charges s
-             JOIN first_time_by_email f ON (((s.email = f.email) AND (s.period = f.period) AND (s.amount = f.amount))))
+             JOIN first_time_by_email f ON (((s.email = f.email) AND (s.period = f.period))))
           GROUP BY s.period, s.frequency, s.bucket
         )
  SELECT ((((to_char(COALESCE(a.period, b.period), 'yyyy'::text) || '-'::text) || to_char(COALESCE(a.period, b.period), 'MM'::text)) || '-'::text) || to_char(COALESCE(a.period, b.period), 'dd'::text)) AS date,
@@ -3544,6 +3555,38 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
             WHEN ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'major'::text)) THEN d.payments
             ELSE (0)::bigint
         END), (0)::numeric) AS payments_new_monthly_major,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'small'::text))), (0)::numeric) AS amount_new_once_small,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'medium'::text))), (0)::numeric) AS amount_new_once_medium,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'large'::text))), (0)::numeric) AS amount_new_once_large,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'major'::text))), (0)::numeric) AS amount_new_once_major,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'small'::text))), (0)::numeric) AS amount_new_monthly_small,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'medium'::text))), (0)::numeric) AS amount_new_monthly_medium,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'large'::text))), (0)::numeric) AS amount_new_monthly_large,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'major'::text))), (0)::numeric) AS amount_new_monthly_major,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS amount_new_bank_small,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS amount_new_bank_medium,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS amount_new_bank_large,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS amount_new_bank_major,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS amount_new_card_small,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS amount_new_card_medium,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS amount_new_card_large,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS amount_new_card_major,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS amount_new_mobilepay_small,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS amount_new_mobilepay_medium,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS amount_new_mobilepay_large,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS amount_new_mobilepay_major,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS payments_new_bank_small,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS payments_new_bank_medium,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS payments_new_bank_large,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS payments_new_bank_major,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS payments_new_card_small,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS payments_new_card_medium,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS payments_new_card_large,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS payments_new_card_major,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS payments_new_mobilepay_small,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS payments_new_mobilepay_medium,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS payments_new_mobilepay_large,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS payments_new_mobilepay_major,
     COALESCE(sum(
         CASE
             WHEN ((b.frequency = 'once'::giveffektivt.donation_frequency) AND (b.bucket = 'small'::text)) THEN b.value_added
@@ -3624,8 +3667,32 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
             ELSE (0)::numeric
         END), (0)::numeric) AS value_added_monthly,
     COALESCE(sum(b.value_lost), (0)::numeric) AS value_lost,
-    COALESCE(max(c.amount), (0)::numeric) AS amount_new,
-    (COALESCE(max(c.payments), (0)::bigint))::numeric AS payments_new
+    COALESCE(sum(d.amount), (0)::numeric) AS amount_new,
+    (COALESCE(max(c.payments), (0)::bigint))::numeric AS payments_new,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS amount_card_small,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS amount_card_medium,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS amount_card_large,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS amount_card_major,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS payments_card_small,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS payments_card_medium,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS payments_card_large,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS payments_card_major,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS amount_mobilepay_small,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS amount_mobilepay_medium,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS amount_mobilepay_large,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS amount_mobilepay_major,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS payments_mobilepay_small,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS payments_mobilepay_medium,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS payments_mobilepay_large,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS payments_mobilepay_major,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS amount_bank_small,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS amount_bank_medium,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS amount_bank_large,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS amount_bank_major,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS payments_bank_small,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS payments_bank_medium,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS payments_bank_large,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS payments_bank_major
    FROM (((payments a
      FULL JOIN value_added_lost b ON (((a.period = b.period) AND (a.frequency = b.frequency) AND (a.bucket = b.bucket))))
      FULL JOIN first_time_donations c ON ((a.period = c.period)))
@@ -3663,6 +3730,7 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
             a_1.donation_id,
             a_1.cancelled,
             a_1.amount,
+            a_1.method,
             a_1.frequency,
             b_1.bucket
            FROM (( SELECT date_trunc('month'::text, cd.charged_at) AS period,
@@ -3672,6 +3740,7 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
                     cd.donation_id,
                     cd.cancelled,
                     cd.amount,
+                    cd.method,
                         CASE
                             WHEN (EXISTS ( SELECT 1
                                FROM monthly_donations_charged_exactly_once m
@@ -3681,15 +3750,12 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
                    FROM giveffektivt.charged_donations_internal cd) a_1
              JOIN buckets b_1 ON (((a_1.frequency = b_1.frequency) AND (a_1.amount > (b_1.start)::numeric) AND (a_1.amount <= (b_1.stop)::numeric))))
         ), first_time_by_email AS (
-         SELECT DISTINCT ON (charged_donations_internal.email) charged_donations_internal.email,
-            charged_donations_internal.amount,
-            date_trunc('month'::text, charged_donations_internal.charged_at) AS period,
-            charged_donations_internal.charged_at
+         SELECT charged_donations_internal.email,
+            date_trunc('month'::text, min(charged_donations_internal.charged_at)) AS period
            FROM giveffektivt.charged_donations_internal
-          ORDER BY charged_donations_internal.email, charged_donations_internal.charged_at
+          GROUP BY charged_donations_internal.email
         ), first_time_donations AS (
          SELECT first_time_by_email.period,
-            sum(first_time_by_email.amount) AS amount,
             count(1) AS payments
            FROM first_time_by_email
           GROUP BY first_time_by_email.period
@@ -3761,6 +3827,12 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
          SELECT successful_charges.period,
             sum(successful_charges.amount) AS amount,
             count(DISTINCT successful_charges.donation_id) AS payments,
+            sum(successful_charges.amount) FILTER (WHERE (successful_charges.method = 'Credit card'::giveffektivt.payment_method)) AS amount_card,
+            sum(successful_charges.amount) FILTER (WHERE (successful_charges.method = 'MobilePay'::giveffektivt.payment_method)) AS amount_mobilepay,
+            sum(successful_charges.amount) FILTER (WHERE (successful_charges.method = 'Bank transfer'::giveffektivt.payment_method)) AS amount_bank,
+            count(DISTINCT successful_charges.donation_id) FILTER (WHERE (successful_charges.method = 'Credit card'::giveffektivt.payment_method)) AS payments_card,
+            count(DISTINCT successful_charges.donation_id) FILTER (WHERE (successful_charges.method = 'MobilePay'::giveffektivt.payment_method)) AS payments_mobilepay,
+            count(DISTINCT successful_charges.donation_id) FILTER (WHERE (successful_charges.method = 'Bank transfer'::giveffektivt.payment_method)) AS payments_bank,
             successful_charges.frequency,
             successful_charges.bucket
            FROM successful_charges
@@ -3769,10 +3841,16 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
          SELECT s.period,
             sum(s.amount) AS amount,
             count(DISTINCT s.donation_id) AS payments,
+            sum(s.amount) FILTER (WHERE (s.method = 'Bank transfer'::giveffektivt.payment_method)) AS amount_bank,
+            sum(s.amount) FILTER (WHERE (s.method = 'Credit card'::giveffektivt.payment_method)) AS amount_card,
+            sum(s.amount) FILTER (WHERE (s.method = 'MobilePay'::giveffektivt.payment_method)) AS amount_mobilepay,
+            count(DISTINCT s.donation_id) FILTER (WHERE (s.method = 'Bank transfer'::giveffektivt.payment_method)) AS payments_bank,
+            count(DISTINCT s.donation_id) FILTER (WHERE (s.method = 'Credit card'::giveffektivt.payment_method)) AS payments_card,
+            count(DISTINCT s.donation_id) FILTER (WHERE (s.method = 'MobilePay'::giveffektivt.payment_method)) AS payments_mobilepay,
             s.frequency,
             s.bucket
            FROM (successful_charges s
-             JOIN first_time_by_email f ON (((s.email = f.email) AND (s.period = f.period) AND (s.amount = f.amount))))
+             JOIN first_time_by_email f ON (((s.email = f.email) AND (s.period = f.period))))
           GROUP BY s.period, s.frequency, s.bucket
         )
  SELECT ((((to_char(COALESCE(a.period, b.period), 'yyyy'::text) || '-'::text) || to_char(COALESCE(a.period, b.period), 'MM'::text)) || '-'::text) || to_char(COALESCE(a.period, b.period), 'dd'::text)) AS date,
@@ -3896,6 +3974,38 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
             WHEN ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'major'::text)) THEN d.payments
             ELSE (0)::bigint
         END), (0)::numeric) AS payments_new_monthly_major,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'small'::text))), (0)::numeric) AS amount_new_once_small,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'medium'::text))), (0)::numeric) AS amount_new_once_medium,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'large'::text))), (0)::numeric) AS amount_new_once_large,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'once'::giveffektivt.donation_frequency) AND (d.bucket = 'major'::text))), (0)::numeric) AS amount_new_once_major,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'small'::text))), (0)::numeric) AS amount_new_monthly_small,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'medium'::text))), (0)::numeric) AS amount_new_monthly_medium,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'large'::text))), (0)::numeric) AS amount_new_monthly_large,
+    COALESCE(sum(d.amount) FILTER (WHERE ((d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.bucket = 'major'::text))), (0)::numeric) AS amount_new_monthly_major,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS amount_new_bank_small,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS amount_new_bank_medium,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS amount_new_bank_large,
+    COALESCE(sum(d.amount_bank) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS amount_new_bank_major,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS amount_new_card_small,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS amount_new_card_medium,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS amount_new_card_large,
+    COALESCE(sum(d.amount_card) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS amount_new_card_major,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS amount_new_mobilepay_small,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS amount_new_mobilepay_medium,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS amount_new_mobilepay_large,
+    COALESCE(sum(d.amount_mobilepay) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS amount_new_mobilepay_major,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS payments_new_bank_small,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS payments_new_bank_medium,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS payments_new_bank_large,
+    COALESCE(sum(d.payments_bank) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS payments_new_bank_major,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS payments_new_card_small,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS payments_new_card_medium,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS payments_new_card_large,
+    COALESCE(sum(d.payments_card) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS payments_new_card_major,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'small'::text)), (0)::numeric) AS payments_new_mobilepay_small,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'medium'::text)), (0)::numeric) AS payments_new_mobilepay_medium,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'large'::text)), (0)::numeric) AS payments_new_mobilepay_large,
+    COALESCE(sum(d.payments_mobilepay) FILTER (WHERE (d.bucket = 'major'::text)), (0)::numeric) AS payments_new_mobilepay_major,
     COALESCE(sum(
         CASE
             WHEN ((b.frequency = 'once'::giveffektivt.donation_frequency) AND (b.bucket = 'small'::text)) THEN b.value_added
@@ -3977,8 +4087,32 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
         END), (0)::numeric) AS value_added_monthly,
     COALESCE(sum(b.value_lost), (0)::numeric) AS value_lost,
     COALESCE(sum(b.monthly_donors_lost), (0)::numeric) AS monthly_donors_lost,
-    COALESCE(max(c.amount), (0)::numeric) AS amount_new,
-    (COALESCE(max(c.payments), (0)::bigint))::numeric AS payments_new
+    COALESCE(sum(d.amount), (0)::numeric) AS amount_new,
+    (COALESCE(max(c.payments), (0)::bigint))::numeric AS payments_new,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS amount_card_small,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS amount_card_medium,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS amount_card_large,
+    COALESCE(sum(a.amount_card) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS amount_card_major,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS payments_card_small,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS payments_card_medium,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS payments_card_large,
+    COALESCE(sum(a.payments_card) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS payments_card_major,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS amount_mobilepay_small,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS amount_mobilepay_medium,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS amount_mobilepay_large,
+    COALESCE(sum(a.amount_mobilepay) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS amount_mobilepay_major,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS payments_mobilepay_small,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS payments_mobilepay_medium,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS payments_mobilepay_large,
+    COALESCE(sum(a.payments_mobilepay) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS payments_mobilepay_major,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS amount_bank_small,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS amount_bank_medium,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS amount_bank_large,
+    COALESCE(sum(a.amount_bank) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS amount_bank_major,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'small'::text)), (0)::numeric) AS payments_bank_small,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'medium'::text)), (0)::numeric) AS payments_bank_medium,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'large'::text)), (0)::numeric) AS payments_bank_large,
+    COALESCE(sum(a.payments_bank) FILTER (WHERE (a.bucket = 'major'::text)), (0)::numeric) AS payments_bank_major
    FROM (((payments a
      FULL JOIN value_added_lost b ON (((a.period = b.period) AND (a.frequency = b.frequency) AND (a.bucket = b.bucket))))
      FULL JOIN first_time_donations c ON ((a.period = c.period)))

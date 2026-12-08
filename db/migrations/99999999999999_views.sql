@@ -1682,6 +1682,7 @@ with
                     donation_id,
                     cancelled,
                     amount,
+                    method,
                     case
                         when exists (
                             select
@@ -1701,21 +1702,17 @@ with
             and a.amount <= b.stop
     ),
     first_time_by_email as (
-        select distinct
-            on (email) email,
-            amount,
-            date_trunc('month', charged_at) as period,
-            charged_at
+        select
+            email,
+            date_trunc('month', min(charged_at)) as period
         from
             charged_donations_internal
-        order by
-            email,
-            charged_at
+        group by
+            email
     ),
     first_time_donations as (
         select
             period,
-            sum(amount) as amount,
             count(1) as payments
         from
             first_time_by_email
@@ -1825,6 +1822,12 @@ with
             period,
             sum(amount) as amount,
             count(distinct donation_id) as payments,
+            sum(amount) filter (where method = 'Credit card') as amount_card,
+            sum(amount) filter (where method = 'MobilePay') as amount_mobilepay,
+            sum(amount) filter (where method = 'Bank transfer') as amount_bank,
+            count(distinct donation_id) filter (where method = 'Credit card') as payments_card,
+            count(distinct donation_id) filter (where method = 'MobilePay') as payments_mobilepay,
+            count(distinct donation_id) filter (where method = 'Bank transfer') as payments_bank,
             frequency,
             bucket
         from
@@ -1839,13 +1842,18 @@ with
             s.period,
             sum(s.amount) as amount,
             count(distinct donation_id) as payments,
+            sum(s.amount) filter (where s.method = 'Bank transfer') as amount_bank,
+            sum(s.amount) filter (where s.method = 'Credit card') as amount_card,
+            sum(s.amount) filter (where s.method = 'MobilePay') as amount_mobilepay,
+            count(distinct s.donation_id) filter (where s.method = 'Bank transfer') as payments_bank,
+            count(distinct s.donation_id) filter (where s.method = 'Credit card') as payments_card,
+            count(distinct s.donation_id) filter (where s.method = 'MobilePay') as payments_mobilepay,
             frequency,
             bucket
         from
             successful_charges s
             join first_time_by_email f on s.email = f.email
             and s.period = f.period
-            and s.amount = f.amount
         group by
             s.period,
             frequency,
@@ -1878,6 +1886,38 @@ select
     coalesce(sum(case when d.frequency = 'monthly' and d.bucket = 'medium' then d.payments else 0 end), 0) as payments_new_monthly_medium,
     coalesce(sum(case when d.frequency = 'monthly' and d.bucket = 'large'  then d.payments else 0 end), 0) as payments_new_monthly_large,
     coalesce(sum(case when d.frequency = 'monthly' and d.bucket = 'major'  then d.payments else 0 end), 0) as payments_new_monthly_major,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'small'), 0) as amount_new_once_small,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'medium'), 0) as amount_new_once_medium,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'large'), 0) as amount_new_once_large,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'major'), 0) as amount_new_once_major,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'small'), 0) as amount_new_monthly_small,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'medium'), 0) as amount_new_monthly_medium,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'large'), 0) as amount_new_monthly_large,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'major'), 0) as amount_new_monthly_major,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'small'), 0) as amount_new_bank_small,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'medium'), 0) as amount_new_bank_medium,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'large'), 0) as amount_new_bank_large,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'major'), 0) as amount_new_bank_major,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'small'), 0) as amount_new_card_small,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'medium'), 0) as amount_new_card_medium,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'large'), 0) as amount_new_card_large,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'major'), 0) as amount_new_card_major,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'small'), 0) as amount_new_mobilepay_small,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'medium'), 0) as amount_new_mobilepay_medium,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'large'), 0) as amount_new_mobilepay_large,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'major'), 0) as amount_new_mobilepay_major,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'small'), 0) as payments_new_bank_small,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'medium'), 0) as payments_new_bank_medium,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'large'), 0) as payments_new_bank_large,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'major'), 0) as payments_new_bank_major,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'small'), 0) as payments_new_card_small,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'medium'), 0) as payments_new_card_medium,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'large'), 0) as payments_new_card_large,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'major'), 0) as payments_new_card_major,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'small'), 0) as payments_new_mobilepay_small,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'medium'), 0) as payments_new_mobilepay_medium,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'large'), 0) as payments_new_mobilepay_large,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'major'), 0) as payments_new_mobilepay_major,
     coalesce(sum(case when b.frequency = 'once'    and b.bucket = 'small'  then b.value_added else 0 end), 0) as value_added_once_small,
     coalesce(sum(case when b.frequency = 'once'    and b.bucket = 'medium' then b.value_added else 0 end), 0) as value_added_once_medium,
     coalesce(sum(case when b.frequency = 'once'    and b.bucket = 'large'  then b.value_added else 0 end), 0) as value_added_once_large,
@@ -1899,8 +1939,32 @@ select
     coalesce(sum(case when b.frequency = 'monthly' then b.value_added else 0 end), 0) as value_added_monthly,
     coalesce(sum(b.value_lost), 0) as value_lost,
     coalesce(sum(b.monthly_donors_lost), 0) as monthly_donors_lost,
-    coalesce(max(c.amount), 0)::numeric as amount_new,
-    coalesce(max(c.payments), 0)::numeric as payments_new
+    coalesce(sum(d.amount), 0)::numeric as amount_new,
+    coalesce(max(c.payments), 0)::numeric as payments_new,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'small'), 0) as amount_card_small,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'medium'), 0) as amount_card_medium,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'large'), 0) as amount_card_large,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'major'), 0) as amount_card_major,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'small'), 0) as payments_card_small,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'medium'), 0) as payments_card_medium,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'large'), 0) as payments_card_large,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'major'), 0) as payments_card_major,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'small'), 0) as amount_mobilepay_small,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'medium'), 0) as amount_mobilepay_medium,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'large'), 0) as amount_mobilepay_large,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'major'), 0) as amount_mobilepay_major,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'small'), 0) as payments_mobilepay_small,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'medium'), 0) as payments_mobilepay_medium,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'large'), 0) as payments_mobilepay_large,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'major'), 0) as payments_mobilepay_major,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'small'), 0) as amount_bank_small,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'medium'), 0) as amount_bank_medium,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'large'), 0) as amount_bank_large,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'major'), 0) as amount_bank_major,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'small'), 0) as payments_bank_small,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'medium'), 0) as payments_bank_medium,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'large'), 0) as payments_bank_large,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'major'), 0) as payments_bank_major
     /* sql-formatter-enable */
 from
     payments a
@@ -1977,6 +2041,7 @@ with
                     donation_id,
                     cancelled,
                     amount,
+                    method,
                     case
                         when exists (
                             select
@@ -1996,21 +2061,17 @@ with
             and a.amount <= b.stop
     ),
     first_time_by_email as (
-        select distinct
-            on (email) email,
-            amount,
-            date_trunc('day', charged_at) as period,
-            charged_at
+        select
+            email,
+            date_trunc('day', min(charged_at)) as period
         from
             charged_donations_internal
-        order by
-            email,
-            charged_at
+        group by
+            email
     ),
     first_time_donations as (
         select
             period,
-            sum(amount) as amount,
             count(1) as payments
         from
             first_time_by_email
@@ -2116,6 +2177,12 @@ with
             period,
             sum(amount) as amount,
             count(distinct donation_id) as payments,
+            sum(amount) filter (where method = 'Credit card') as amount_card,
+            sum(amount) filter (where method = 'MobilePay') as amount_mobilepay,
+            sum(amount) filter (where method = 'Bank transfer') as amount_bank,
+            count(distinct donation_id) filter (where method = 'Credit card') as payments_card,
+            count(distinct donation_id) filter (where method = 'MobilePay') as payments_mobilepay,
+            count(distinct donation_id) filter (where method = 'Bank transfer') as payments_bank,
             frequency,
             bucket
         from
@@ -2130,13 +2197,18 @@ with
             s.period,
             sum(s.amount) as amount,
             count(distinct donation_id) as payments,
+            sum(s.amount) filter (where s.method = 'Bank transfer') as amount_bank,
+            sum(s.amount) filter (where s.method = 'Credit card') as amount_card,
+            sum(s.amount) filter (where s.method = 'MobilePay') as amount_mobilepay,
+            count(distinct s.donation_id) filter (where s.method = 'Bank transfer') as payments_bank,
+            count(distinct s.donation_id) filter (where s.method = 'Credit card') as payments_card,
+            count(distinct s.donation_id) filter (where s.method = 'MobilePay') as payments_mobilepay,
             frequency,
             bucket
         from
             successful_charges s
             join first_time_by_email f on s.email = f.email
             and s.period = f.period
-            and s.amount = f.amount
         group by
             s.period,
             frequency,
@@ -2169,6 +2241,38 @@ select
     coalesce(sum(case when d.frequency = 'monthly' and d.bucket = 'medium' then d.payments else 0 end), 0) as payments_new_monthly_medium,
     coalesce(sum(case when d.frequency = 'monthly' and d.bucket = 'large'  then d.payments else 0 end), 0) as payments_new_monthly_large,
     coalesce(sum(case when d.frequency = 'monthly' and d.bucket = 'major'  then d.payments else 0 end), 0) as payments_new_monthly_major,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'small'), 0) as amount_new_once_small,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'medium'), 0) as amount_new_once_medium,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'large'), 0) as amount_new_once_large,
+    coalesce(sum(d.amount) filter (where d.frequency = 'once' and d.bucket = 'major'), 0) as amount_new_once_major,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'small'), 0) as amount_new_monthly_small,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'medium'), 0) as amount_new_monthly_medium,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'large'), 0) as amount_new_monthly_large,
+    coalesce(sum(d.amount) filter (where d.frequency = 'monthly' and d.bucket = 'major'), 0) as amount_new_monthly_major,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'small'), 0) as amount_new_bank_small,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'medium'), 0) as amount_new_bank_medium,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'large'), 0) as amount_new_bank_large,
+    coalesce(sum(d.amount_bank) filter (where d.bucket = 'major'), 0) as amount_new_bank_major,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'small'), 0) as amount_new_card_small,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'medium'), 0) as amount_new_card_medium,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'large'), 0) as amount_new_card_large,
+    coalesce(sum(d.amount_card) filter (where d.bucket = 'major'), 0) as amount_new_card_major,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'small'), 0) as amount_new_mobilepay_small,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'medium'), 0) as amount_new_mobilepay_medium,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'large'), 0) as amount_new_mobilepay_large,
+    coalesce(sum(d.amount_mobilepay) filter (where d.bucket = 'major'), 0) as amount_new_mobilepay_major,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'small'), 0) as payments_new_bank_small,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'medium'), 0) as payments_new_bank_medium,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'large'), 0) as payments_new_bank_large,
+    coalesce(sum(d.payments_bank) filter (where d.bucket = 'major'), 0) as payments_new_bank_major,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'small'), 0) as payments_new_card_small,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'medium'), 0) as payments_new_card_medium,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'large'), 0) as payments_new_card_large,
+    coalesce(sum(d.payments_card) filter (where d.bucket = 'major'), 0) as payments_new_card_major,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'small'), 0) as payments_new_mobilepay_small,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'medium'), 0) as payments_new_mobilepay_medium,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'large'), 0) as payments_new_mobilepay_large,
+    coalesce(sum(d.payments_mobilepay) filter (where d.bucket = 'major'), 0) as payments_new_mobilepay_major,
     coalesce(sum(case when b.frequency = 'once'    and b.bucket = 'small'  then b.value_added else 0 end), 0) as value_added_once_small,
     coalesce(sum(case when b.frequency = 'once'    and b.bucket = 'medium' then b.value_added else 0 end), 0) as value_added_once_medium,
     coalesce(sum(case when b.frequency = 'once'    and b.bucket = 'large'  then b.value_added else 0 end), 0) as value_added_once_large,
@@ -2189,8 +2293,32 @@ select
     coalesce(sum(case when b.frequency = 'once' then b.value_added else 0 end), 0) as value_added_once,
     coalesce(sum(case when b.frequency = 'monthly' then b.value_added else 0 end), 0) as value_added_monthly,
     coalesce(sum(b.value_lost), 0) as value_lost,
-    coalesce(max(c.amount), 0)::numeric as amount_new,
-    coalesce(max(c.payments), 0)::numeric as payments_new
+    coalesce(sum(d.amount), 0)::numeric as amount_new,
+    coalesce(max(c.payments), 0)::numeric as payments_new,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'small'), 0) as amount_card_small,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'medium'), 0) as amount_card_medium,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'large'), 0) as amount_card_large,
+    coalesce(sum(a.amount_card) filter (where a.bucket = 'major'), 0) as amount_card_major,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'small'), 0) as payments_card_small,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'medium'), 0) as payments_card_medium,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'large'), 0) as payments_card_large,
+    coalesce(sum(a.payments_card) filter (where a.bucket = 'major'), 0) as payments_card_major,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'small'), 0) as amount_mobilepay_small,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'medium'), 0) as amount_mobilepay_medium,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'large'), 0) as amount_mobilepay_large,
+    coalesce(sum(a.amount_mobilepay) filter (where a.bucket = 'major'), 0) as amount_mobilepay_major,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'small'), 0) as payments_mobilepay_small,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'medium'), 0) as payments_mobilepay_medium,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'large'), 0) as payments_mobilepay_large,
+    coalesce(sum(a.payments_mobilepay) filter (where a.bucket = 'major'), 0) as payments_mobilepay_major,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'small'), 0) as amount_bank_small,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'medium'), 0) as amount_bank_medium,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'large'), 0) as amount_bank_large,
+    coalesce(sum(a.amount_bank) filter (where a.bucket = 'major'), 0) as amount_bank_major,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'small'), 0) as payments_bank_small,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'medium'), 0) as payments_bank_medium,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'large'), 0) as payments_bank_large,
+    coalesce(sum(a.payments_bank) filter (where a.bucket = 'major'), 0) as payments_bank_major
     /* sql-formatter-enable */
 from
     payments a

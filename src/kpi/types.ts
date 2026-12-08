@@ -46,7 +46,12 @@ export type TransferredDistribution = {
   transferred_at: string;
 };
 
-export type TimeDistribution = {
+type DonationSize = "small" | "medium" | "large" | "major";
+type PaymentMethodBucket = "card" | "mobilepay" | "bank";
+type PaymentMethodSizeMetric = `${"amount" | "payments"}_${PaymentMethodBucket}_${DonationSize}`;
+type NewDonationSizeMetric = `${"amount" | "payments"}_new_${"once" | "monthly" | PaymentMethodBucket}_${DonationSize}`;
+
+export type TimeDistribution = Record<PaymentMethodSizeMetric | NewDonationSizeMetric, number> & {
   date: string;
   dkk_total: number;
   payments_total: number;
