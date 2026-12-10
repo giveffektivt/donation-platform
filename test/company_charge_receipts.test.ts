@@ -67,6 +67,7 @@ function configureReceipts() {
 test("sends once per new eligible charge on an existing donation, even across concurrent cron runs", async () => {
   const expected = await setUpCharges();
   configureReceipts();
+  vi.stubEnv("VERCEL_ENV", "production");
   vi.stubEnv("BCC_DONATION_LARGE_EMAIL", bccEmail);
   vi.stubEnv("BCC_DONATION_MONTHLY_LARGE_AMOUNT", "500");
   sendMail.mockResolvedValue({ accepted: [recipientEmail, bccEmail] });
@@ -88,7 +89,11 @@ test("sends once per new eligible charge on an existing donation, even across co
   expect(sendMail.mock.calls.map(([message]) => message.attachments[0].filename).sort()).toEqual(expected.map((id) => `kvittering-${id}.pdf`));
   const thankYou = "Tusind tak for jeres gavmilde donation på 500,00\u00a0kr. den 21. november 2025. Dette er en bekræftelse på, at vi har modtaget pengene på vores konto og vedhæftet finder du/I en regnskabsvenlig kvittering.";
   for (const [message] of sendMail.mock.calls) {
-    expect(message).toMatchObject({ to: recipientEmail, bcc: bccEmail });
+    expect(message).toMatchObject({
+      to: recipientEmail,
+      bcc: bccEmail,
+      subject: "Regnskabsvenlig kvittering for din virksomhedsdonation.",
+    });
     expect(message.text).toBe(`Kære Test & Co <ApS>\n\n${thankYou}\n\nVenlig hilsen,\nUlrik Johnsen\nDirektør i Giv Effektivt`);
     expect(message.html).toContain("<p>Kære Test &amp; Co &lt;ApS&gt;</p>");
     expect(message.html).toContain(thankYou);

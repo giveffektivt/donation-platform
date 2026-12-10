@@ -98,7 +98,7 @@ export async function sendCompanyChargeReceipts() {
         from: { name: "Giv Effektivt", address: SMTP_FROM },
         to: charge.email,
         bcc: getLargeDonationBcc(charge),
-        subject: `${process.env.VERCEL_ENV === "production" ? "" : "DEV: "}${receipt.title} (${charge.short_id})`,
+        subject: `${process.env.VERCEL_ENV === "production" ? "" : "DEV: "}Regnskabsvenlig kvittering for din virksomhedsdonation.`,
         html: receipt.html,
         text: receipt.text,
         attachments: [receipt.attachment],
