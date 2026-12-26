@@ -1,7 +1,7 @@
 import "./admin.css";
 import { Notices } from "./submit";
 export const metadata = {
-  title: "Administration · Giv Effektivt",
+  title: "Admin · Giv Effektivt",
   robots: { index: false, follow: false },
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
