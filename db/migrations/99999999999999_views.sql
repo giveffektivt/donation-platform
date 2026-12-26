@@ -4157,6 +4157,7 @@ create function one_edit_apart(a text, b text) returns boolean language sql immu
         else false
     end
 $$;
+grant execute on function one_edit_apart(text,text) to writer;
 
 create function change_donor_tax_unit (p_donor_id uuid, p_new_name text, p_new_tin text) returns donor language plpgsql as $$
 declare
