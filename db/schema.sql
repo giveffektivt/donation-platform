@@ -1,6 +1,6 @@
 \restrict dbmate
 
--- Dumped from database version 17.2
+-- Dumped from database version 17.10
 -- Dumped by pg_dump version 18.7
 
 SET statement_timeout = 0;
@@ -1339,6 +1339,54 @@ begin
     return new;
 end;
 $$;
+
+
+--
+-- Name: admin_passkey; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.admin_passkey (
+    id text NOT NULL,
+    subject text NOT NULL,
+    public_key bytea NOT NULL,
+    counter bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT admin_passkey_counter_check CHECK ((counter >= 0))
+);
+
+
+--
+-- Name: admin_passkey_challenge; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.admin_passkey_challenge (
+    login_id text NOT NULL,
+    challenge text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    enrollment_hash bytea
+);
+
+
+--
+-- Name: admin_passkey_enrollment; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.admin_passkey_enrollment (
+    subject text NOT NULL,
+    token_hash bytea NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+
+--
+-- Name: admin_passkey_session; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.admin_passkey_session (
+    token_hash bytea NOT NULL,
+    credential_id text NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
 
 
 --
@@ -4916,6 +4964,38 @@ ALTER TABLE ONLY giveffektivt.transfer
 
 
 --
+-- Name: admin_passkey_challenge admin_passkey_challenge_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.admin_passkey_challenge
+    ADD CONSTRAINT admin_passkey_challenge_pkey PRIMARY KEY (login_id);
+
+
+--
+-- Name: admin_passkey_enrollment admin_passkey_enrollment_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.admin_passkey_enrollment
+    ADD CONSTRAINT admin_passkey_enrollment_pkey PRIMARY KEY (subject);
+
+
+--
+-- Name: admin_passkey admin_passkey_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.admin_passkey
+    ADD CONSTRAINT admin_passkey_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: admin_passkey_session admin_passkey_session_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.admin_passkey_session
+    ADD CONSTRAINT admin_passkey_session_pkey PRIMARY KEY (token_hash);
+
+
+--
 -- Name: audit_log audit_log_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
 --
 
@@ -5049,6 +5129,20 @@ ALTER TABLE ONLY giveffektivt.survey
 
 ALTER TABLE ONLY giveffektivt.transfer
     ADD CONSTRAINT transfer_id_earmark_uniq UNIQUE (id, earmark);
+
+
+--
+-- Name: admin_passkey_session_credential_idx; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX admin_passkey_session_credential_idx ON giveffektivt.admin_passkey_session USING btree (credential_id);
+
+
+--
+-- Name: admin_passkey_subject_idx; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX admin_passkey_subject_idx ON giveffektivt.admin_passkey USING btree (subject);
 
 
 --
@@ -5440,6 +5534,14 @@ ALTER TABLE ONLY giveffektivt.gavebrev
 
 
 --
+-- Name: admin_passkey_session admin_passkey_session_credential_id_fkey; Type: FK CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.admin_passkey_session
+    ADD CONSTRAINT admin_passkey_session_credential_id_fkey FOREIGN KEY (credential_id) REFERENCES giveffektivt.admin_passkey(id) ON DELETE CASCADE;
+
+
+--
 -- Name: charge charge_bank_transaction_id_fkey; Type: FK CONSTRAINT; Schema: giveffektivt; Owner: -
 --
 
@@ -5605,4 +5707,5 @@ INSERT INTO giveffektivt.schema_migrations (version) VALUES
     ('20261121212433'),
     ('20261219203542'),
     ('20261226125342'),
+    ('20261226175016'),
     ('99999999999999');

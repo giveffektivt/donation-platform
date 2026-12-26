@@ -245,7 +245,7 @@ button.quiet {
   min-width: 0;
   border-color: var(--line);
 }
-input:is([type="text"], [type="search"], [type="date"]) {
+input:is([type="text"], [type="search"], [type="date"], [type="password"]) {
   width: 280px;
   max-width: 100%;
   padding: 8px 20px;

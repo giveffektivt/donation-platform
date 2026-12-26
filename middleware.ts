@@ -3,7 +3,8 @@ import type { NextRequest } from "next/server";
 import Cors from "cors";
 
 export async function middleware(request: NextRequest) {
-  if (request.nextUrl.pathname.startsWith("/admin")) {
+  const path = request.nextUrl.pathname.replace(/\/+$/, "");
+  if (path === "/admin" || path.startsWith("/admin/")) {
     const response = NextResponse.next();
     response.headers.set("Cache-Control", "private, no-store");
     response.headers.set(

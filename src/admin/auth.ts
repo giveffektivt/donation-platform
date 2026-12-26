@@ -2,9 +2,17 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 import { createHash, randomBytes } from "node:crypto";
+import {
+  adminAccessPath,
+  adminCookieOptions,
+  adminSessionCookie,
+  clearAdminSession,
+  readAdminSession,
+} from "./access";
 
-const session = "admin-session";
 const flow = "admin-login";
+const pending = "admin-passkey-pending";
+export const freshAdminLoginPath = "/admin/login?prompt=login";
 const random = () => randomBytes(32).toString("base64url");
 function config() {
   const {
@@ -31,21 +39,18 @@ function allowed(sub?: string) {
     process.env.ADMIN_AUTH0_SUBJECTS?.split(",").some((s) => s.trim() === sub)
   );
 }
-async function save(name: string, sub: string, maxAge: number) {
+async function save(name: string, sub: string, maxAge: number, jti?: string) {
   const { base, key } = config();
-  const token = await new SignJWT({ sub })
+  const token = await new SignJWT({ sub, jti })
     .setProtectedHeader({ alg: "HS256" })
     .setAudience(name)
     .setIssuedAt()
     .setExpirationTime(`${maxAge}s`)
     .sign(key);
-  (await cookies()).set(name, token, {
-    path: "/admin",
-    httpOnly: true,
-    secure: base.startsWith("https:"),
-    sameSite: "lax",
-    maxAge,
-  });
+  (await cookies()).set(name, token, { ...adminCookieOptions(base), maxAge });
+}
+async function clear(name: string, base: string) {
+  (await cookies()).set(name, "", { ...adminCookieOptions(base), maxAge: 0 });
 }
 async function read(name: string) {
   const value = (await cookies()).get(name)?.value;
@@ -55,14 +60,49 @@ async function read(name: string) {
     audience: name,
     requiredClaims: ["exp", "sub"],
   }).catch(() => null);
-  return verified?.payload.sub;
+  return verified?.payload;
+}
+async function pendingAdmin() {
+  const login = await read(pending);
+  if (login?.sub && login.jti && login.exp && allowed(login.sub)) {
+    return {
+      subject: login.sub,
+      loginId: login.jti,
+      expiresAt: login.exp * 1000,
+    };
+  }
+}
+export async function requirePendingAdmin() {
+  const login = await pendingAdmin();
+  if (!login) redirect(freshAdminLoginPath);
+  return login;
+}
+export async function requireAdminPasskeyPage() {
+  if (allowed(await readAdminSession())) redirect("/admin");
+  return requirePendingAdmin();
 }
 export async function requireAdmin() {
-  const sub = await read(session);
-  if (!allowed(sub)) redirect("/admin/login");
+  if (allowed(await readAdminSession())) return;
+  redirect((await pendingAdmin()) ? adminAccessPath : "/admin/login");
 }
-export async function login() {
-  const { issuer, client_id, redirect_uri } = config();
+export async function completeAdminLogin({
+  token,
+  maxAge,
+}: {
+  token: string;
+  maxAge: number;
+}) {
+  const { base } = config();
+  await clear(pending, base);
+  (await cookies()).set(adminSessionCookie, token, {
+    ...adminCookieOptions(base),
+    maxAge,
+  });
+  redirect("/admin");
+}
+export async function login(req: Request) {
+  const { base, issuer, client_id, redirect_uri } = config();
+  await clear(pending, base);
   const state = random(),
     nonce = random(),
     verifier = random();
@@ -77,13 +117,18 @@ export async function login() {
     code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
   });
+  if (new URL(req.url).searchParams.get("prompt") === "login") {
+    params.set("prompt", "login");
+  }
   redirect(`${issuer}authorize?${params}`);
 }
 export async function callback(req: Request) {
-  const { issuer, client_id, secret, redirect_uri } = config();
+  const { base, issuer, client_id, secret, redirect_uri } = config();
   const params = new URL(req.url).searchParams;
-  const [state, nonce, code_verifier] = ((await read(flow)) ?? "").split(".");
-  await save(flow, "", 0);
+  const [state, nonce, code_verifier] = ((await read(flow))?.sub ?? "").split(
+    ".",
+  );
+  await clear(flow, base);
   const code = params.get("code");
   if (code && state && state === params.get("state")) {
     const response = await fetch(`${issuer}oauth/token`, {
@@ -109,8 +154,9 @@ export async function callback(req: Request) {
         requiredClaims: ["sub", "exp", "iat", "nonce"],
       }).catch(() => null);
       if (result?.payload.nonce === nonce && allowed(result.payload.sub)) {
-        await save(session, result.payload.sub!, 8 * 3600);
-        redirect("/admin");
+        await clearAdminSession(base);
+        await save(pending, result.payload.sub!, 600, random());
+        redirect(adminAccessPath);
       }
     }
   }
@@ -120,7 +166,9 @@ export async function callback(req: Request) {
 }
 export async function logout() {
   const { base, issuer, client_id } = config();
-  await save(session, "", 0);
+  await clearAdminSession(base);
+  await clear(pending, base);
+  await clear(flow, base);
   redirect(
     `${issuer}v2/logout?${new URLSearchParams({ client_id, returnTo: new URL("/admin/logget-ud", base).href })}`,
   );
