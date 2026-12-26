@@ -1,6 +1,6 @@
 \restrict dbmate
 
--- Dumped from database version 17.10
+-- Dumped from database version 17.2
 -- Dumped by pg_dump version 18.7
 
 SET statement_timeout = 0;
@@ -3466,7 +3466,8 @@ CREATE VIEW giveffektivt.kpi AS
          SELECT max(bank_budget.available) AS dkk_total_ops
            FROM giveffektivt.bank_budget
         ), dkk_pending_transfer AS (
-         SELECT COALESCE(round(sum(transfer_pending.amount)), (0)::numeric) AS dkk_pending_transfer,
+         SELECT COALESCE(( SELECT bank_budget.earmarked
+                   FROM giveffektivt.bank_budget), (0)::numeric) AS dkk_pending_transfer,
             floor(EXTRACT(epoch FROM (now() - min(transfer_pending.charged_at)))) AS oldest_pending_donation_age
            FROM giveffektivt.transfer_pending
           WHERE (transfer_pending.earmark <> 'drift'::giveffektivt.donation_recipient)

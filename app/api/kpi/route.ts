@@ -2,11 +2,13 @@ import type { NextRequest } from "next/server";
 import {
   dbClient,
   dbRelease,
+  DonationRecipient,
   getKpi,
   getPendingByReceipt,
   getTimeDistribution,
   getTransferOverview,
   getTransferredDistribution,
+  getDonationEarmarkLabel,
   getDonationRecipientPath,
   logError,
   type Kpi,
@@ -116,16 +118,25 @@ async function getKpiResponse(
         getTimeDistribution(db, from, to, useDaily),
       ]);
 
+    const pendingForCauses = pending.filter(
+      (r) => r.earmark !== DonationRecipient.Drift,
+    );
+
     return {
       kpi,
       pending_received: withHumanFriendlyEarmarks(
-        pending.filter((r) => r.received),
+        pendingForCauses.filter((r) => r.received),
+        getDonationEarmarkLabel,
       ),
       pending_not_received: withHumanFriendlyEarmarks(
-        pending.filter((r) => !r.received),
+        pendingForCauses.filter((r) => !r.received),
+        getDonationEarmarkLabel,
       ),
       transferred,
-      transfer_overview: withHumanFriendlyEarmarks(transfer_overview),
+      transfer_overview: withHumanFriendlyEarmarks(
+        transfer_overview,
+        getDonationRecipientPath,
+      ),
       collected,
     };
   } finally {
@@ -135,10 +146,11 @@ async function getKpiResponse(
 
 function withHumanFriendlyEarmarks<T extends { earmark: string }>(
   items: T[],
+  formatEarmark: (earmark: string) => string,
 ): HumanFriendlyEarmark<T>[] {
   return items.map(({ earmark, ...item }) => ({
     ...item,
-    earmark: getDonationRecipientPath(earmark),
+    earmark: formatEarmark(earmark),
   }));
 }
 

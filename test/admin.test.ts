@@ -743,6 +743,7 @@ test("A bulk payout must balance, includes membership separately, and reserves o
   expect(await receive(db, row, s)).toBe(true);
   expect(await receive(db, row, s)).toBe(false);
   expect((await db.query("select available from bank_budget")).rows[0].available).toBe(400);
+  expect((await db.query("select dkk_pending_transfer from kpi")).rows[0].dkk_pending_transfer).toBe(500);
   const data = await voucher(db, row.id);
   expect(data.totals).toEqual(
     expect.arrayContaining([
