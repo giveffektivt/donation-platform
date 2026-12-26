@@ -8,7 +8,7 @@ import type { DonationRecipient } from "src/donation";
 
 export type Kpi = {
   dkk_total: number;
-  dkk_total_ops: number;
+  dkk_total_ops: number | null;
   dkk_pending_transfer: number;
   dkk_last_30_days: number;
   dkk_recurring_next_year: number;
@@ -48,10 +48,15 @@ export type TransferredDistribution = {
 
 type DonationSize = "small" | "medium" | "large" | "major";
 type PaymentMethodBucket = "card" | "mobilepay" | "bank";
-type PaymentMethodSizeMetric = `${"amount" | "payments"}_${PaymentMethodBucket}_${DonationSize}`;
-type NewDonationSizeMetric = `${"amount" | "payments"}_new_${"once" | "monthly" | PaymentMethodBucket}_${DonationSize}`;
+type PaymentMethodSizeMetric =
+  `${"amount" | "payments"}_${PaymentMethodBucket}_${DonationSize}`;
+type NewDonationSizeMetric =
+  `${"amount" | "payments"}_new_${"once" | "monthly" | PaymentMethodBucket}_${DonationSize}`;
 
-export type TimeDistribution = Record<PaymentMethodSizeMetric | NewDonationSizeMetric, number> & {
+export type TimeDistribution = Record<
+  PaymentMethodSizeMetric | NewDonationSizeMetric,
+  number
+> & {
   date: string;
   dkk_total: number;
   payments_total: number;

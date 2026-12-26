@@ -35,6 +35,10 @@ gwwc_money_moved,
 ignored_renewals,
 kpi,
 pending_distribution,
+pending_by_receipt,
+bank_earmark_check,
+bank_value_events,
+bank_budget,
 renew_donations_to_email,
 results_monthly_outputs,
 schedule_memberships_charges,
@@ -45,7 +49,11 @@ transfer_pending,
 transferred_distribution,
 value_lost_analysis cascade;
 
-drop function if exists register_donation,
+drop function if exists match_bank_payment,
+refuse_bank_payment,
+match_bank_transfer,
+one_edit_apart,
+register_donation,
 change_donation,
 copy_donation,
 change_donor_tax_unit,
@@ -1606,26 +1614,90 @@ select
     on transferred_distribution to everyone;
 
 --------------------------------------
-create view pending_distribution as
-select
-    earmark,
-    round(sum(amount))::numeric as dkk_total,
-    count(*)::numeric as payments_total
-from
-    charged_donations_by_transfer_internal cdt
-where
-    transfer_id is null
-    and not coalesce(donation_gateway_metadata ? 'quickpay_legacy', false)
-group by
-    earmark
-order by
-    dkk_total desc;
+create view pending_by_receipt as
+select a.earmark, c.received_at is not null as received,
+    sum(a.amount) as dkk_total, count(*)::integer as payments_total
+from charged_donations_by_transfer_internal a
+join charge c on c.id = a.charge_id
+where a.transfer_id is null and not coalesce(a.donation_gateway_metadata ? 'quickpay_legacy', false)
+group by a.earmark, received;
+grant select on pending_by_receipt to everyone;
 
-grant
-select
-    on pending_distribution to everyone;
+create view bank_earmark_check as
+with expected as (
+    select earmark, dkk_total as amount from pending_by_receipt where received
+    union all
+    select ct.earmark, ct.amount from charge_transfer ct join transfer t on t.id = ct.transfer_id
+    where t.bank_transaction_id is null and t.created_at <= now()
+), actual as (
+    select e.recipient as earmark, e.amount from charge c join earmark e using (donation_id)
+    where c.received_at is not null
+    union all
+    select ct.earmark, -ct.amount from charge_transfer ct join transfer t on t.id = ct.transfer_id
+    where t.bank_transaction_id is not null
+)
+select earmark, coalesce(e.amount, 0) as expected, coalesce(a.amount, 0) as actual
+from (select earmark, sum(amount) as amount from expected group by earmark) e
+full join (select earmark, sum(amount) as amount from actual group by earmark) a using (earmark)
+where earmark not in ('drift','medlemskab') and coalesce(e.amount, 0) <> coalesce(a.amount, 0);
+grant select on bank_earmark_check to writer;
 
---------------------------------------
+create view bank_budget as
+with latest as (
+    select booked, balance, imported_at from bank_transaction where kind <> 'external' order by booked desc, id desc limit 1
+), unresolved as (
+    select coalesce(sum(amount) filter (where amount > 0), 0) as reserved,
+        count(*)::int as outstanding, count(*) filter (where kind in ('clearhaus','mobilepay')) as settlements
+    from bank_transaction where matched_at is null and kind <> 'ignored'
+), pending as (
+    select coalesce(sum(dkk_total), 0) as earmarked from pending_by_receipt
+    where received and earmark not in ('drift','medlemskab')
+), unsent as (
+    select coalesce(sum(ct.amount), 0) as unsent from charge_transfer ct join transfer t on t.id = ct.transfer_id
+    where t.bank_transaction_id is null and t.created_at <= now() and ct.earmark not in ('drift','medlemskab')
+)
+select l.*, u.*, p.earmarked, s.unsent,
+    case when settlements = 0 then balance - reserved - earmarked - unsent end as available
+from latest l cross join unresolved u cross join pending p cross join unsent s;
+grant select on bank_budget to writer;
+
+create view bank_value_events as
+with payments as (
+    select d.donor_id, d.gateway_metadata->>'bank_msg' as msg, c.id, c.created_at as paid,
+        d.amount, d.cancelled, c.bank_transaction_id
+    from charge c join donation d on d.id = c.donation_id
+    where c.status = 'charged' and d.method = 'Bank transfer' and d.frequency = 'monthly'
+        and d.gateway_metadata ? 'bank_msg'
+        and not exists (select from earmark where donation_id = d.id and recipient = 'medlemskab')
+), neighbours as (
+    select *, lag(amount) over w as previous, lead(amount) over w as following_amount,
+        lag(paid) over w as prior_at, lead(paid) over w as next_at
+    from payments window w as (partition by donor_id, msg order by paid, bank_transaction_id, id)
+), normalized as (
+    select *, case when previous = following_amount and paid - prior_at <= interval '40 days'
+        and next_at - paid <= interval '40 days' then previous else amount end as base
+    from neighbours
+), runs as (
+    select *, count(*) filter (where new_run) over (partition by donor_id, msg order by paid, bank_transaction_id, id) as run
+    from (select *, base is distinct from lag(base) over w or paid - prior_at > interval '40 days' as new_run
+        from normalized window w as (partition by donor_id, msg order by paid, bank_transaction_id, id)) n
+), series as (
+    select donor_id, msg, run, base, min(paid) as first_at, max(paid) as last_at,
+        count(*) > 1 or (not bool_and(cancelled) and max(paid) >= now() - interval '40 days') as recurring,
+        bool_and(cancelled) or max(paid) < now() - interval '40 days' as stopped
+    from runs group by donor_id, msg, run, base
+), changes as (
+    select *, lag(base) over w as prior, lag(last_at) over w as prior_end, lead(first_at) over w as next_start
+    from series where recurring window w as (partition by donor_id, msg order by run)
+)
+select first_at as charged_at, 'monthly'::donation_frequency as frequency,
+    base - case when first_at - prior_end <= interval '40 days' then prior else 0 end as amount,
+    donor_id, true as has_active_donation from changes
+union all select last_at + interval '1 month', 'monthly', -base, donor_id, false from changes
+    where stopped and (next_start is null or next_start - last_at > interval '40 days')
+union all select first_at, 'once', base, donor_id, false from series where not recurring
+union all select paid, 'once', amount - base, donor_id, true from normalized where amount > base;
+
 create view time_distribution_monthly as
 with
     buckets as (
@@ -1711,13 +1783,14 @@ with
             email
     ),
     first_time_donations as (
-        select
-            period,
-            count(1) as payments
-        from
-            first_time_by_email
-        group by
-            period
+        select period, count(1) as payments from first_time_by_email group by period
+    ),
+    changed_donations as (
+    with successful_charges as (
+        select s.* from successful_charges s where not exists (
+            select from donation d where d.id = s.donation_id and d.method = 'Bank transfer'
+                and d.frequency = 'monthly' and d.gateway_metadata ? 'bank_msg'
+        )
     ),
     stopped_monthly_donations as (
         select
@@ -1799,6 +1872,10 @@ with
             join buckets b on a.frequency = b.frequency
             and abs(a.amount) > b.start
             and abs(a.amount) <= b.stop
+    )
+    select * from changed_donations
+    union all select date_trunc('month', e.charged_at), e.frequency, e.amount, b.bucket
+        from bank_value_events e join buckets b on e.frequency = b.frequency and abs(e.amount) > b.start and abs(e.amount) <= b.stop
     ),
     value_added_lost as (
         select
@@ -2078,6 +2155,13 @@ with
         group by
             period
     ),
+    changed_donations as (
+    with successful_charges as (
+        select s.* from successful_charges s where not exists (
+            select from donation d where d.id = s.donation_id and d.method = 'Bank transfer'
+                and d.frequency = 'monthly' and d.gateway_metadata ? 'bank_msg'
+        )
+    ),
     stopped_monthly_donations as (
         select
             email,
@@ -2155,6 +2239,10 @@ with
             join buckets b on a.frequency = b.frequency
             and abs(a.amount) > b.start
             and abs(a.amount) <= b.stop
+    )
+    select * from changed_donations
+    union all select date_trunc('day', e.charged_at), e.frequency, e.amount, b.bucket
+        from bank_value_events e join buckets b on e.frequency = b.frequency and abs(e.amount) > b.start and abs(e.amount) <= b.stop
     ),
     value_added_lost as (
         select
@@ -2367,13 +2455,8 @@ with
     ),
     dkk_total_ops as (
         select
-            round(amount)::numeric as dkk_total_ops
-        from
-            ops_budget
-        order by
-            created_at desc
-        limit
-            1
+            max(available) as dkk_total_ops
+        from bank_budget
     ),
     dkk_pending_transfer as (
         select
@@ -3425,6 +3508,7 @@ with
                     end as frequency
                 from
                     charged_donations_internal cd
+                where not (cd.method = 'Bank transfer' and cd.frequency = 'monthly' and cd.donation_gateway_metadata ? 'bank_msg')
             ) a
             join buckets b on a.frequency = b.frequency
             and a.amount > b.start
@@ -3534,10 +3618,13 @@ with
             and abs(a.amount) > b.start
             and abs(a.amount) <= b.stop
     )
-select
-    *
-from
-    changed_donations
+select * from (
+    select * from changed_donations
+    union all
+    select date_trunc('month', e.charged_at), e.frequency, e.amount, d.email, e.has_active_donation, b.bucket
+    from bank_value_events e join donor d on e.donor_id = d.id
+    join buckets b on e.frequency = b.frequency and abs(e.amount) > b.start and abs(e.amount) <= b.stop
+) changes
 where
     amount < 0
     and period <= now()
@@ -3906,6 +3993,171 @@ execute on function copy_donation (
 ) to writer;
 
 --------------------------------------
+create function refuse_bank_payment(p_id bigint, p_reason text) returns boolean language sql as $$
+    update bank_transaction set problem = p_reason where id = p_id;
+    select false;
+$$;
+grant execute on function refuse_bank_payment(bigint,text) to writer;
+
+create function match_bank_payment(p_id bigint, p_msg text, p_rule text default null, p_link_only boolean default false) returns boolean language plpgsql as $$
+declare
+    b bank_transaction%rowtype;
+    d donation%rowtype;
+    payments uuid[];
+    last_paid date;
+    allocation jsonb;
+    prefix text := case when p_rule is null then format('Koden %s kunne ikke bruges', p_msg)
+        else format('Reglen «%s» → %s kunne ikke bruges', p_rule, p_msg) end;
+begin
+    select * into b from bank_transaction where id = p_id and kind = 'bank'
+        and matched_at is null and amount > 0 for update;
+    if not found or p_msg is null or p_msg !~ '^d-[0-9a-z]{4}$' then return false; end if;
+
+    select array[c.id] into payments from charge c join donation s on s.id = c.donation_id
+    where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+        and s.amount = b.amount and c.status = 'charged'
+        and c.bank_transaction_id is null
+        and c.created_at::date between b.booked - 3 and b.booked
+    order by b.booked - c.created_at::date, c.created_at desc, c.id limit 1 for update of c;
+
+    if payments is null then
+        select array_agg(c.id) into payments from charge c join donation s on s.id = c.donation_id
+        where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg and c.status = 'charged'
+            and c.bank_transaction_id is null and c.created_at::date = b.booked
+        having count(*) > 1 and sum(s.amount) = b.amount;
+    end if;
+    if payments is null then
+        if b.historical then
+            return refuse_bank_payment(p_id, prefix || format(': historiske posteringer kan kun knyttes til eksisterende betalinger, og der er ingen på %s kr. fra bogføringsdagen eller op til tre dage før.', b.amount));
+        end if;
+        if p_link_only then return false; end if;
+        select * into d from donation where method = 'Bank transfer' and gateway_metadata->>'bank_msg' = p_msg
+        order by created_at desc, cancelled, id limit 1 for update;
+        if not found then
+            return refuse_bank_payment(p_id, prefix || ': der findes ingen bankoverførsel med koden.');
+        end if;
+        if d.frequency not in ('monthly','once') then
+            return refuse_bank_payment(p_id, prefix || format(': donationen har frekvensen %s.', d.frequency));
+        end if;
+        if exists (select from donation s where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+            and s.donor_id <> d.donor_id) then
+            return refuse_bank_payment(p_id, prefix || ': koden bruges af flere donorer.');
+        end if;
+        if exists (select from donation s where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+            and s.id <> d.id and not s.cancelled and s.frequency = 'monthly') then
+            return refuse_bank_payment(p_id, prefix || ': koden har flere aktive månedlige donationer.');
+        end if;
+
+        select max(c.created_at)::date into last_paid from charge c where donation_id = d.id and status = 'charged';
+        if exists (
+            select from charge c join donation s on s.id = c.donation_id
+            where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+                and c.created_at::date = b.booked and c.status = 'charged'
+                and c.bank_transaction_id is null
+        ) then
+            return refuse_bank_payment(p_id, prefix || ': der findes allerede en betaling fra bogføringsdagen med et andet beløb, som ikke er knyttet til en postering.');
+        end if;
+        if d.frequency = 'monthly' and last_paid > b.booked and (
+            d.amount <> b.amount or d.cancelled or not exists (
+                select from charge c where c.donation_id = d.id and c.status = 'charged'
+                    and c.created_at::date > b.booked and c.created_at < b.booked + interval '3 months'
+            )
+        ) then
+            return refuse_bank_payment(p_id, prefix || format(': donationen har en nyere betaling (%s), og posteringen passer ikke ind i historikken.', to_char(last_paid, 'DD.MM.YYYY')));
+        end if;
+        if d.frequency = 'monthly' and not d.cancelled and
+            coalesce(last_paid, d.created_at::date) + interval '3 months' <= b.booked then
+            update donation set cancelled = true where id = d.id;
+            d.cancelled := true;
+        end if;
+        if d.amount <> b.amount then
+            with scaled as (
+                select recipient, round(amount * b.amount / d.amount, 2) as share
+                from earmark where donation_id = d.id
+            ), adjusted as (
+                select recipient, share + case when row_number() over (order by share desc, recipient) = 1
+                    then b.amount - sum(share) over () else 0 end as final_amount from scaled
+            )
+            select jsonb_agg(jsonb_build_object('recipient',recipient,'amount',final_amount))
+                filter (where final_amount > 0) into allocation from adjusted having min(final_amount) >= 0;
+            if allocation is null then
+                return refuse_bank_payment(p_id, prefix || ': donationens fordeling kunne ikke skaleres til det nye beløb.');
+            end if;
+        end if;
+        if d.cancelled or (d.frequency = 'once' and (last_paid is not null or d.amount <> b.amount)) then
+            select * into d from copy_donation(d.id, p_amount => b.amount, p_earmarks => allocation,
+                p_cancelled => false, p_emailed => 'yes');
+        elsif d.amount <> b.amount then
+            select * into d from change_donation(d.id, p_amount => b.amount, p_earmarks => allocation);
+            update donation set emailed = 'yes' where id = d.id;
+        end if;
+        insert into charge(donation_id, status, created_at) values (d.id,'charged',b.booked) returning array[id] into payments;
+    end if;
+    update charge set bank_transaction_id = b.id, received_at = b.booked where id = any(payments);
+    update bank_transaction set matched_at = now(), fee = 0, problem = null, matched_rule = p_rule where id = b.id;
+    return true;
+end
+$$;
+grant execute on function match_bank_payment(bigint,text,text,boolean) to writer;
+
+create function match_bank_transfer(p_id bigint, p_transfers uuid[] default null, p_fee_max numeric default 0) returns boolean language plpgsql as $$
+declare
+    b bank_transaction%rowtype;
+    chosen uuid[];
+    total numeric;
+begin
+    select * into b from bank_transaction where id = p_id and kind = 'bank'
+        and matched_at is null and amount < 0 for update;
+    if not found then return false; end if;
+    with candidates as (
+        select t.id, t.recipient, t.created_at::date as day,
+            coalesce((select sum(ct.amount) from charge_transfer ct where ct.transfer_id = t.id), 0) as amount
+        from transfer t where t.created_at <= now() and t.bank_transaction_id is null
+    ), options as (
+        select array[id] as ids, -b.amount - amount as fee, abs(day - b.booked) as distance
+        from candidates where day between b.booked - 14 and b.booked + 3
+            and amount between -b.amount - p_fee_max and -b.amount
+        union
+        select array_agg(id order by id), -b.amount - sum(amount), abs(day - b.booked)
+        from candidates where day between b.booked - 14 and b.booked + 3 group by day, recipient
+        having sum(amount) between -b.amount - p_fee_max and -b.amount
+        union
+        select array_agg(id order by id), -b.amount - sum(amount), abs(day - b.booked)
+        from candidates where day between b.booked - 14 and b.booked + 3 group by day
+        having sum(amount) between -b.amount - p_fee_max and -b.amount
+    ), preferred as (
+        select * from options where fee = 0 or not exists (select from options where fee = 0)
+    ), nearest as (
+        select * from preferred where distance = (select min(distance) from preferred)
+    )
+    select case when p_transfers is null then
+            (select ids from nearest where (select count(*) from nearest) = 1)
+        when cardinality(p_transfers) > 0 and
+            (select count(*) from candidates where id = any(p_transfers)) = cardinality(p_transfers) then p_transfers
+        end
+    into chosen;
+    if chosen is null then return false; end if;
+    select coalesce(sum(amount), 0) into total from charge_transfer where transfer_id = any(chosen);
+    update transfer set bank_transaction_id = b.id where id = any(chosen);
+    update bank_transaction set matched_at = now(), fee = -b.amount - total, problem = null where id = b.id;
+    return true;
+end
+$$;
+grant execute on function match_bank_transfer(bigint,uuid[],numeric) to writer;
+
+create function one_edit_apart(a text, b text) returns boolean language sql immutable as $$
+    select case
+        when a = b then true
+        when length(a) = length(b) then
+            (select count(*) from generate_series(1, length(a)) i where substr(a, i, 1) <> substr(b, i, 1)) = 1
+        when abs(length(a) - length(b)) = 1 then exists (
+            select from generate_series(1, greatest(length(a), length(b))) i
+            where overlay(case when length(a) > length(b) then a else b end placing '' from i for 1)
+                = case when length(a) > length(b) then b else a end)
+        else false
+    end
+$$;
+
 create function change_donor_tax_unit (p_donor_id uuid, p_new_name text, p_new_tin text) returns donor language plpgsql as $$
 declare
     v_old_donor donor%rowtype;

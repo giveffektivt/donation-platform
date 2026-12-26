@@ -3,6 +3,17 @@ import type { NextRequest } from "next/server";
 import Cors from "cors";
 
 export async function middleware(request: NextRequest) {
+  if (request.nextUrl.pathname.startsWith("/admin")) {
+    const response = NextResponse.next();
+    response.headers.set("Cache-Control", "private, no-store");
+    response.headers.set(
+      "Content-Security-Policy",
+      "frame-ancestors 'none'; base-uri 'self'",
+    );
+    response.headers.set("Referrer-Policy", "no-referrer");
+    response.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return response;
+  }
   const headers = await executeCors(request);
   const response = NextResponse.next();
   for (const [key, value] of headers.entries()) {

@@ -10,7 +10,7 @@ import {
   getBankAccount,
   getDonationsToEmail,
   buildNorwegianCauseAreaDistribution,
-  getDonationRecipientLabel,
+  getDonationEarmarkLabel,
   logError,
   setDonationEmailed,
 } from "src";
@@ -148,7 +148,7 @@ export async function sendFailedRecurringDonationEmail(
             process.env.VERCEL_ENV === "production" ? "" : "DEV: ",
           amount: amount.toLocaleString("da-DK"),
           name: donor_name ?? null,
-          recipient: getDonationRecipientLabel(recipient),
+          recipient: getDonationEarmarkLabel(recipient),
           payment_link: payment_link ?? null,
         },
       },

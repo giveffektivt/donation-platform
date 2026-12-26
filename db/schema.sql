@@ -1,6 +1,6 @@
 \restrict dbmate
 
--- Dumped from database version 17.2
+-- Dumped from database version 17.10
 -- Dumped by pg_dump version 18.7
 
 SET statement_timeout = 0;
@@ -606,23 +606,44 @@ CREATE FUNCTION giveffektivt.earmark_sum_check() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 declare
-  v_donation_id uuid := coalesce(new.donation_id, old.donation_id);
-  v_sum numeric;
-  v_amount numeric;
+    v_donation_ids uuid[];
+    v_donation_id uuid;
+    v_amount numeric;
+    v_sum numeric;
 begin
-  select coalesce(sum(amount), 0) into v_sum
-  from earmark
-  where donation_id = v_donation_id;
+    if tg_table_name = 'donation' then
+        v_donation_ids := array[new.id];
+    elsif tg_op = 'INSERT' then
+        v_donation_ids := array[new.donation_id];
+    elsif tg_op = 'DELETE' then
+        v_donation_ids := array[old.donation_id];
+    else
+        v_donation_ids := array[old.donation_id, new.donation_id];
+    end if;
 
-  select amount into v_amount
-  from donation
-  where id = v_donation_id;
+    for v_donation_id in
+        select distinct id from unnest(v_donation_ids) as ids(id) order by id
+    loop
+        select amount into v_amount
+        from giveffektivt.donation
+        where id = v_donation_id
+        for no key update;
 
-  if v_sum <> v_amount then
-    raise exception 'donation % earmarks must sum to donation amount %, got %', v_donation_id, v_amount, v_sum;
-  end if;
+        if not found then
+            continue;
+        end if;
 
-  return null;
+        select coalesce(sum(amount), 0) into v_sum
+        from giveffektivt.earmark
+        where donation_id = v_donation_id;
+
+        if v_sum <> v_amount then
+            raise exception 'donation % earmarks must sum to donation amount %, got %', v_donation_id, v_amount, v_sum
+                using errcode = '23514', constraint = tg_name;
+        end if;
+    end loop;
+
+    return null;
 end;
 $$;
 
@@ -813,6 +834,184 @@ $_$;
 
 
 --
+-- Name: match_bank_payment(bigint, text, text, boolean); Type: FUNCTION; Schema: giveffektivt; Owner: -
+--
+
+CREATE FUNCTION giveffektivt.match_bank_payment(p_id bigint, p_msg text, p_rule text DEFAULT NULL::text, p_link_only boolean DEFAULT false) RETURNS boolean
+    LANGUAGE plpgsql
+    AS $_$
+declare
+    b bank_transaction%rowtype;
+    d donation%rowtype;
+    payments uuid[];
+    last_paid date;
+    allocation jsonb;
+    prefix text := case when p_rule is null then format('Koden %s kunne ikke bruges', p_msg)
+        else format('Reglen «%s» → %s kunne ikke bruges', p_rule, p_msg) end;
+begin
+    select * into b from bank_transaction where id = p_id and kind = 'bank'
+        and matched_at is null and amount > 0 for update;
+    if not found or p_msg is null or p_msg !~ '^d-[0-9a-z]{4}$' then return false; end if;
+
+    select array[c.id] into payments from charge c join donation s on s.id = c.donation_id
+    where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+        and s.amount = b.amount and c.status = 'charged'
+        and c.bank_transaction_id is null
+        and c.created_at::date between b.booked - 3 and b.booked
+    order by b.booked - c.created_at::date, c.created_at desc, c.id limit 1 for update of c;
+
+    if payments is null then
+        select array_agg(c.id) into payments from charge c join donation s on s.id = c.donation_id
+        where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg and c.status = 'charged'
+            and c.bank_transaction_id is null and c.created_at::date = b.booked
+        having count(*) > 1 and sum(s.amount) = b.amount;
+    end if;
+    if payments is null then
+        if b.historical then
+            return refuse_bank_payment(p_id, prefix || format(': historiske posteringer kan kun knyttes til eksisterende betalinger, og der er ingen på %s kr. fra bogføringsdagen eller op til tre dage før.', b.amount));
+        end if;
+        if p_link_only then return false; end if;
+        select * into d from donation where method = 'Bank transfer' and gateway_metadata->>'bank_msg' = p_msg
+        order by created_at desc, cancelled, id limit 1 for update;
+        if not found then
+            return refuse_bank_payment(p_id, prefix || ': der findes ingen bankoverførsel med koden.');
+        end if;
+        if d.frequency not in ('monthly','once') then
+            return refuse_bank_payment(p_id, prefix || format(': donationen har frekvensen %s.', d.frequency));
+        end if;
+        if exists (select from donation s where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+            and s.donor_id <> d.donor_id) then
+            return refuse_bank_payment(p_id, prefix || ': koden bruges af flere donorer.');
+        end if;
+        if exists (select from donation s where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+            and s.id <> d.id and not s.cancelled and s.frequency = 'monthly') then
+            return refuse_bank_payment(p_id, prefix || ': koden har flere aktive månedlige donationer.');
+        end if;
+
+        select max(c.created_at)::date into last_paid from charge c where donation_id = d.id and status = 'charged';
+        if exists (
+            select from charge c join donation s on s.id = c.donation_id
+            where s.method = 'Bank transfer' and s.gateway_metadata->>'bank_msg' = p_msg
+                and c.created_at::date = b.booked and c.status = 'charged'
+                and c.bank_transaction_id is null
+        ) then
+            return refuse_bank_payment(p_id, prefix || ': der findes allerede en betaling fra bogføringsdagen med et andet beløb, som ikke er knyttet til en postering.');
+        end if;
+        if d.frequency = 'monthly' and last_paid > b.booked and (
+            d.amount <> b.amount or d.cancelled or not exists (
+                select from charge c where c.donation_id = d.id and c.status = 'charged'
+                    and c.created_at::date > b.booked and c.created_at < b.booked + interval '3 months'
+            )
+        ) then
+            return refuse_bank_payment(p_id, prefix || format(': donationen har en nyere betaling (%s), og posteringen passer ikke ind i historikken.', to_char(last_paid, 'DD.MM.YYYY')));
+        end if;
+        if d.frequency = 'monthly' and not d.cancelled and
+            coalesce(last_paid, d.created_at::date) + interval '3 months' <= b.booked then
+            update donation set cancelled = true where id = d.id;
+            d.cancelled := true;
+        end if;
+        if d.amount <> b.amount then
+            with scaled as (
+                select recipient, round(amount * b.amount / d.amount, 2) as share
+                from earmark where donation_id = d.id
+            ), adjusted as (
+                select recipient, share + case when row_number() over (order by share desc, recipient) = 1
+                    then b.amount - sum(share) over () else 0 end as final_amount from scaled
+            )
+            select jsonb_agg(jsonb_build_object('recipient',recipient,'amount',final_amount))
+                filter (where final_amount > 0) into allocation from adjusted having min(final_amount) >= 0;
+            if allocation is null then
+                return refuse_bank_payment(p_id, prefix || ': donationens fordeling kunne ikke skaleres til det nye beløb.');
+            end if;
+        end if;
+        if d.cancelled or (d.frequency = 'once' and (last_paid is not null or d.amount <> b.amount)) then
+            select * into d from copy_donation(d.id, p_amount => b.amount, p_earmarks => allocation,
+                p_cancelled => false, p_emailed => 'yes');
+        elsif d.amount <> b.amount then
+            select * into d from change_donation(d.id, p_amount => b.amount, p_earmarks => allocation);
+            update donation set emailed = 'yes' where id = d.id;
+        end if;
+        insert into charge(donation_id, status, created_at) values (d.id,'charged',b.booked) returning array[id] into payments;
+    end if;
+    update charge set bank_transaction_id = b.id, received_at = b.booked where id = any(payments);
+    update bank_transaction set matched_at = now(), fee = 0, problem = null, matched_rule = p_rule where id = b.id;
+    return true;
+end
+$_$;
+
+
+--
+-- Name: match_bank_transfer(bigint, uuid[], numeric); Type: FUNCTION; Schema: giveffektivt; Owner: -
+--
+
+CREATE FUNCTION giveffektivt.match_bank_transfer(p_id bigint, p_transfers uuid[] DEFAULT NULL::uuid[], p_fee_max numeric DEFAULT 0) RETURNS boolean
+    LANGUAGE plpgsql
+    AS $$
+declare
+    b bank_transaction%rowtype;
+    chosen uuid[];
+    total numeric;
+begin
+    select * into b from bank_transaction where id = p_id and kind = 'bank'
+        and matched_at is null and amount < 0 for update;
+    if not found then return false; end if;
+    with candidates as (
+        select t.id, t.recipient, t.created_at::date as day,
+            coalesce((select sum(ct.amount) from charge_transfer ct where ct.transfer_id = t.id), 0) as amount
+        from transfer t where t.created_at <= now() and t.bank_transaction_id is null
+    ), options as (
+        select array[id] as ids, -b.amount - amount as fee, abs(day - b.booked) as distance
+        from candidates where day between b.booked - 14 and b.booked + 3
+            and amount between -b.amount - p_fee_max and -b.amount
+        union
+        select array_agg(id order by id), -b.amount - sum(amount), abs(day - b.booked)
+        from candidates where day between b.booked - 14 and b.booked + 3 group by day, recipient
+        having sum(amount) between -b.amount - p_fee_max and -b.amount
+        union
+        select array_agg(id order by id), -b.amount - sum(amount), abs(day - b.booked)
+        from candidates where day between b.booked - 14 and b.booked + 3 group by day
+        having sum(amount) between -b.amount - p_fee_max and -b.amount
+    ), preferred as (
+        select * from options where fee = 0 or not exists (select from options where fee = 0)
+    ), nearest as (
+        select * from preferred where distance = (select min(distance) from preferred)
+    )
+    select case when p_transfers is null then
+            (select ids from nearest where (select count(*) from nearest) = 1)
+        when cardinality(p_transfers) > 0 and
+            (select count(*) from candidates where id = any(p_transfers)) = cardinality(p_transfers) then p_transfers
+        end
+    into chosen;
+    if chosen is null then return false; end if;
+    select coalesce(sum(amount), 0) into total from charge_transfer where transfer_id = any(chosen);
+    update transfer set bank_transaction_id = b.id where id = any(chosen);
+    update bank_transaction set matched_at = now(), fee = -b.amount - total, problem = null where id = b.id;
+    return true;
+end
+$$;
+
+
+--
+-- Name: one_edit_apart(text, text); Type: FUNCTION; Schema: giveffektivt; Owner: -
+--
+
+CREATE FUNCTION giveffektivt.one_edit_apart(a text, b text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    select case
+        when a = b then true
+        when length(a) = length(b) then
+            (select count(*) from generate_series(1, length(a)) i where substr(a, i, 1) <> substr(b, i, 1)) = 1
+        when abs(length(a) - length(b)) = 1 then exists (
+            select from generate_series(1, greatest(length(a), length(b))) i
+            where overlay(case when length(a) > length(b) then a else b end placing '' from i for 1)
+                = case when length(a) > length(b) then b else a end)
+        else false
+    end
+$$;
+
+
+--
 -- Name: prepare_charge_transfer_allocation(); Type: FUNCTION; Schema: giveffektivt; Owner: -
 --
 
@@ -930,6 +1129,18 @@ begin
 
     return v_new_donation;
 end
+$$;
+
+
+--
+-- Name: refuse_bank_payment(bigint, text); Type: FUNCTION; Schema: giveffektivt; Owner: -
+--
+
+CREATE FUNCTION giveffektivt.refuse_bank_payment(p_id bigint, p_reason text) RETURNS boolean
+    LANGUAGE sql
+    AS $$
+    update bank_transaction set problem = p_reason where id = p_id;
+    select false;
 $$;
 
 
@@ -1144,6 +1355,9 @@ CREATE TABLE giveffektivt.charge (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     retry numeric DEFAULT 0 NOT NULL,
     company_receipt_status text DEFAULT 'skipped'::text NOT NULL,
+    bank_transaction_id bigint,
+    received_at timestamp with time zone,
+    CONSTRAINT bank_receipt_complete CHECK (((bank_transaction_id IS NULL) = (received_at IS NULL))),
     CONSTRAINT charge_company_receipt_status_check CHECK ((company_receipt_status = ANY (ARRAY['skipped'::text, 'pending'::text, 'not_found'::text, 'attempted'::text, 'sent'::text, 'failed'::text])))
 );
 
@@ -1381,6 +1595,7 @@ CREATE TABLE giveffektivt.transfer (
     earmark giveffektivt.donation_recipient NOT NULL,
     unit_cost_conversion numeric,
     unit text,
+    bank_transaction_id bigint,
     CONSTRAINT transfer_unit_not_blank CHECK (((unit IS NULL) OR (length(btrim(unit)) > 0)))
 );
 
@@ -1915,6 +2130,306 @@ ALTER TABLE giveffektivt.audit_log ALTER COLUMN id ADD GENERATED BY DEFAULT AS I
     NO MAXVALUE
     CACHE 1
 );
+
+
+--
+-- Name: bank_transaction; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.bank_transaction (
+    id bigint NOT NULL,
+    booked date NOT NULL,
+    value_date date NOT NULL,
+    description text NOT NULL,
+    amount numeric(16,2) NOT NULL,
+    balance numeric(16,2) NOT NULL,
+    occurrence integer NOT NULL,
+    imported_at timestamp with time zone DEFAULT now() NOT NULL,
+    kind text NOT NULL,
+    historical boolean DEFAULT false NOT NULL,
+    matched_at timestamp with time zone,
+    settlement text,
+    fee numeric(16,2),
+    problem text,
+    sending_at timestamp with time zone,
+    sent_at timestamp with time zone,
+    matched_rule text,
+    CONSTRAINT bank_transaction_check CHECK (((fee >= (0)::numeric) OR (amount < (0)::numeric))),
+    CONSTRAINT bank_transaction_kind_check CHECK ((kind = ANY (ARRAY['bank'::text, 'clearhaus'::text, 'mobilepay'::text, 'mobilepay_qr'::text, 'ignored'::text, 'external'::text])))
+);
+
+
+--
+-- Name: pending_by_receipt; Type: VIEW; Schema: giveffektivt; Owner: -
+--
+
+CREATE VIEW giveffektivt.pending_by_receipt AS
+ SELECT a.earmark,
+    (c.received_at IS NOT NULL) AS received,
+    sum(a.amount) AS dkk_total,
+    (count(*))::integer AS payments_total
+   FROM (giveffektivt.charged_donations_by_transfer_internal a
+     JOIN giveffektivt.charge c ON ((c.id = a.charge_id)))
+  WHERE ((a.transfer_id IS NULL) AND (NOT COALESCE((a.donation_gateway_metadata ? 'quickpay_legacy'::text), false)))
+  GROUP BY a.earmark, (c.received_at IS NOT NULL);
+
+
+--
+-- Name: bank_budget; Type: VIEW; Schema: giveffektivt; Owner: -
+--
+
+CREATE VIEW giveffektivt.bank_budget AS
+ WITH latest AS (
+         SELECT bank_transaction.booked,
+            bank_transaction.balance,
+            bank_transaction.imported_at
+           FROM giveffektivt.bank_transaction
+          WHERE (bank_transaction.kind <> 'external'::text)
+          ORDER BY bank_transaction.booked DESC, bank_transaction.id DESC
+         LIMIT 1
+        ), unresolved AS (
+         SELECT COALESCE(sum(bank_transaction.amount) FILTER (WHERE (bank_transaction.amount > (0)::numeric)), (0)::numeric) AS reserved,
+            (count(*))::integer AS outstanding,
+            count(*) FILTER (WHERE (bank_transaction.kind = ANY (ARRAY['clearhaus'::text, 'mobilepay'::text]))) AS settlements
+           FROM giveffektivt.bank_transaction
+          WHERE ((bank_transaction.matched_at IS NULL) AND (bank_transaction.kind <> 'ignored'::text))
+        ), pending AS (
+         SELECT COALESCE(sum(pending_by_receipt.dkk_total), (0)::numeric) AS earmarked
+           FROM giveffektivt.pending_by_receipt
+          WHERE (pending_by_receipt.received AND (pending_by_receipt.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient])))
+        ), unsent AS (
+         SELECT COALESCE(sum(ct.amount), (0)::numeric) AS unsent
+           FROM (giveffektivt.charge_transfer ct
+             JOIN giveffektivt.transfer t ON ((t.id = ct.transfer_id)))
+          WHERE ((t.bank_transaction_id IS NULL) AND (t.created_at <= now()) AND (ct.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient])))
+        )
+ SELECT l.booked,
+    l.balance,
+    l.imported_at,
+    u.reserved,
+    u.outstanding,
+    u.settlements,
+    p.earmarked,
+    s.unsent,
+        CASE
+            WHEN (u.settlements = 0) THEN (((l.balance - u.reserved) - p.earmarked) - s.unsent)
+            ELSE NULL::numeric
+        END AS available
+   FROM (((latest l
+     CROSS JOIN unresolved u)
+     CROSS JOIN pending p)
+     CROSS JOIN unsent s);
+
+
+--
+-- Name: bank_earmark_check; Type: VIEW; Schema: giveffektivt; Owner: -
+--
+
+CREATE VIEW giveffektivt.bank_earmark_check AS
+ WITH expected AS (
+         SELECT pending_by_receipt.earmark,
+            pending_by_receipt.dkk_total AS amount
+           FROM giveffektivt.pending_by_receipt
+          WHERE pending_by_receipt.received
+        UNION ALL
+         SELECT ct.earmark,
+            ct.amount
+           FROM (giveffektivt.charge_transfer ct
+             JOIN giveffektivt.transfer t ON ((t.id = ct.transfer_id)))
+          WHERE ((t.bank_transaction_id IS NULL) AND (t.created_at <= now()))
+        ), actual AS (
+         SELECT e_1.recipient AS earmark,
+            e_1.amount
+           FROM (giveffektivt.charge c
+             JOIN giveffektivt.earmark e_1 USING (donation_id))
+          WHERE (c.received_at IS NOT NULL)
+        UNION ALL
+         SELECT ct.earmark,
+            (- ct.amount)
+           FROM (giveffektivt.charge_transfer ct
+             JOIN giveffektivt.transfer t ON ((t.id = ct.transfer_id)))
+          WHERE (t.bank_transaction_id IS NOT NULL)
+        )
+ SELECT earmark,
+    COALESCE(e.amount, (0)::numeric) AS expected,
+    COALESCE(a.amount, (0)::numeric) AS actual
+   FROM (( SELECT expected.earmark,
+            sum(expected.amount) AS amount
+           FROM expected
+          GROUP BY expected.earmark) e
+     FULL JOIN ( SELECT actual.earmark,
+            sum(actual.amount) AS amount
+           FROM actual
+          GROUP BY actual.earmark) a USING (earmark))
+  WHERE ((earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient])) AND (COALESCE(e.amount, (0)::numeric) <> COALESCE(a.amount, (0)::numeric)));
+
+
+--
+-- Name: bank_rule; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.bank_rule (
+    description text NOT NULL,
+    bank_msg text,
+    CONSTRAINT bank_rule_bank_msg_check CHECK ((bank_msg ~ '^d-[0-9a-z]{4}$'::text)),
+    CONSTRAINT bank_rule_check CHECK (((bank_msg IS NULL) OR (POSITION(('*'::text) IN (description)) = 0)))
+);
+
+
+--
+-- Name: bank_transaction_id_seq; Type: SEQUENCE; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE giveffektivt.bank_transaction ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME giveffektivt.bank_transaction_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
+-- Name: bank_value_events; Type: VIEW; Schema: giveffektivt; Owner: -
+--
+
+CREATE VIEW giveffektivt.bank_value_events AS
+ WITH payments AS (
+         SELECT d.donor_id,
+            (d.gateway_metadata ->> 'bank_msg'::text) AS msg,
+            c.id,
+            c.created_at AS paid,
+            d.amount,
+            d.cancelled,
+            c.bank_transaction_id
+           FROM (giveffektivt.charge c
+             JOIN giveffektivt.donation d ON ((d.id = c.donation_id)))
+          WHERE ((c.status = 'charged'::giveffektivt.charge_status) AND (d.method = 'Bank transfer'::giveffektivt.payment_method) AND (d.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d.gateway_metadata ? 'bank_msg'::text) AND (NOT (EXISTS ( SELECT
+                   FROM giveffektivt.earmark
+                  WHERE ((earmark.donation_id = d.id) AND (earmark.recipient = 'medlemskab'::giveffektivt.donation_recipient))))))
+        ), neighbours AS (
+         SELECT payments.donor_id,
+            payments.msg,
+            payments.id,
+            payments.paid,
+            payments.amount,
+            payments.cancelled,
+            payments.bank_transaction_id,
+            lag(payments.amount) OVER w AS previous,
+            lead(payments.amount) OVER w AS following_amount,
+            lag(payments.paid) OVER w AS prior_at,
+            lead(payments.paid) OVER w AS next_at
+           FROM payments
+          WINDOW w AS (PARTITION BY payments.donor_id, payments.msg ORDER BY payments.paid, payments.bank_transaction_id, payments.id)
+        ), normalized AS (
+         SELECT neighbours.donor_id,
+            neighbours.msg,
+            neighbours.id,
+            neighbours.paid,
+            neighbours.amount,
+            neighbours.cancelled,
+            neighbours.bank_transaction_id,
+            neighbours.previous,
+            neighbours.following_amount,
+            neighbours.prior_at,
+            neighbours.next_at,
+                CASE
+                    WHEN ((neighbours.previous = neighbours.following_amount) AND ((neighbours.paid - neighbours.prior_at) <= '40 days'::interval) AND ((neighbours.next_at - neighbours.paid) <= '40 days'::interval)) THEN neighbours.previous
+                    ELSE neighbours.amount
+                END AS base
+           FROM neighbours
+        ), runs AS (
+         SELECT n.donor_id,
+            n.msg,
+            n.id,
+            n.paid,
+            n.amount,
+            n.cancelled,
+            n.bank_transaction_id,
+            n.previous,
+            n.following_amount,
+            n.prior_at,
+            n.next_at,
+            n.base,
+            n.new_run,
+            count(*) FILTER (WHERE n.new_run) OVER (PARTITION BY n.donor_id, n.msg ORDER BY n.paid, n.bank_transaction_id, n.id) AS run
+           FROM ( SELECT normalized.donor_id,
+                    normalized.msg,
+                    normalized.id,
+                    normalized.paid,
+                    normalized.amount,
+                    normalized.cancelled,
+                    normalized.bank_transaction_id,
+                    normalized.previous,
+                    normalized.following_amount,
+                    normalized.prior_at,
+                    normalized.next_at,
+                    normalized.base,
+                    ((normalized.base IS DISTINCT FROM lag(normalized.base) OVER w) OR ((normalized.paid - normalized.prior_at) > '40 days'::interval)) AS new_run
+                   FROM normalized
+                  WINDOW w AS (PARTITION BY normalized.donor_id, normalized.msg ORDER BY normalized.paid, normalized.bank_transaction_id, normalized.id)) n
+        ), series AS (
+         SELECT runs.donor_id,
+            runs.msg,
+            runs.run,
+            runs.base,
+            min(runs.paid) AS first_at,
+            max(runs.paid) AS last_at,
+            ((count(*) > 1) OR ((NOT bool_and(runs.cancelled)) AND (max(runs.paid) >= (now() - '40 days'::interval)))) AS recurring,
+            (bool_and(runs.cancelled) OR (max(runs.paid) < (now() - '40 days'::interval))) AS stopped
+           FROM runs
+          GROUP BY runs.donor_id, runs.msg, runs.run, runs.base
+        ), changes AS (
+         SELECT series.donor_id,
+            series.msg,
+            series.run,
+            series.base,
+            series.first_at,
+            series.last_at,
+            series.recurring,
+            series.stopped,
+            lag(series.base) OVER w AS prior,
+            lag(series.last_at) OVER w AS prior_end,
+            lead(series.first_at) OVER w AS next_start
+           FROM series
+          WHERE series.recurring
+          WINDOW w AS (PARTITION BY series.donor_id, series.msg ORDER BY series.run)
+        )
+ SELECT changes.first_at AS charged_at,
+    'monthly'::giveffektivt.donation_frequency AS frequency,
+    (changes.base -
+        CASE
+            WHEN ((changes.first_at - changes.prior_end) <= '40 days'::interval) THEN changes.prior
+            ELSE (0)::numeric
+        END) AS amount,
+    changes.donor_id,
+    true AS has_active_donation
+   FROM changes
+UNION ALL
+ SELECT (changes.last_at + '1 mon'::interval) AS charged_at,
+    'monthly'::giveffektivt.donation_frequency AS frequency,
+    (- changes.base) AS amount,
+    changes.donor_id,
+    false AS has_active_donation
+   FROM changes
+  WHERE (changes.stopped AND ((changes.next_start IS NULL) OR ((changes.next_start - changes.last_at) > '40 days'::interval)))
+UNION ALL
+ SELECT series.first_at AS charged_at,
+    'once'::giveffektivt.donation_frequency AS frequency,
+    series.base AS amount,
+    series.donor_id,
+    false AS has_active_donation
+   FROM series
+  WHERE (NOT series.recurring)
+UNION ALL
+ SELECT normalized.paid AS charged_at,
+    'once'::giveffektivt.donation_frequency AS frequency,
+    (normalized.amount - normalized.base) AS amount,
+    normalized.donor_id,
+    true AS has_active_donation
+   FROM normalized
+  WHERE (normalized.amount > normalized.base);
 
 
 --
@@ -2708,7 +3223,9 @@ CREATE VIEW giveffektivt.donations_to_create_retry_charges AS
             charge.created_at,
             charge.updated_at,
             charge.retry,
-            charge.company_receipt_status
+            charge.company_receipt_status,
+            charge.bank_transaction_id,
+            charge.received_at
            FROM giveffektivt.charge
           ORDER BY charge.donation_id, charge.created_at DESC, charge.updated_at DESC, charge.id DESC
         )
@@ -2925,18 +3442,6 @@ CREATE VIEW giveffektivt.gwwc_money_moved AS
 
 
 --
--- Name: ops_budget; Type: TABLE; Schema: giveffektivt; Owner: -
---
-
-CREATE TABLE giveffektivt.ops_budget (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    amount numeric NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
-
---
 -- Name: transfer_pending; Type: VIEW; Schema: giveffektivt; Owner: -
 --
 
@@ -2958,10 +3463,8 @@ CREATE VIEW giveffektivt.kpi AS
          SELECT round(sum(charged_donations_internal.amount)) AS dkk_total
            FROM giveffektivt.charged_donations_internal
         ), dkk_total_ops AS (
-         SELECT round(ops_budget.amount) AS dkk_total_ops
-           FROM giveffektivt.ops_budget
-          ORDER BY ops_budget.created_at DESC
-         LIMIT 1
+         SELECT max(bank_budget.available) AS dkk_total_ops
+           FROM giveffektivt.bank_budget
         ), dkk_pending_transfer AS (
          SELECT COALESCE(round(sum(transfer_pending.amount)), (0)::numeric) AS dkk_pending_transfer,
             floor(EXTRACT(epoch FROM (now() - min(transfer_pending.charged_at)))) AS oldest_pending_donation_age
@@ -3087,17 +3590,18 @@ CREATE VIEW giveffektivt.kpi AS
 
 
 --
--- Name: pending_distribution; Type: VIEW; Schema: giveffektivt; Owner: -
+-- Name: provider_payout; Type: TABLE; Schema: giveffektivt; Owner: -
 --
 
-CREATE VIEW giveffektivt.pending_distribution AS
- SELECT earmark,
-    round(sum(amount)) AS dkk_total,
-    (count(*))::numeric AS payments_total
-   FROM giveffektivt.charged_donations_by_transfer_internal cdt
-  WHERE ((transfer_id IS NULL) AND (NOT COALESCE((donation_gateway_metadata ? 'quickpay_legacy'::text), false)))
-  GROUP BY earmark
-  ORDER BY (round(sum(amount))) DESC;
+CREATE TABLE giveffektivt.provider_payout (
+    key text NOT NULL,
+    kind text NOT NULL,
+    paid date NOT NULL,
+    amount numeric(16,2) NOT NULL,
+    reference text,
+    CONSTRAINT provider_payout_amount_check CHECK ((amount > (0)::numeric)),
+    CONSTRAINT provider_payout_kind_check CHECK ((kind = ANY (ARRAY['clearhaus'::text, 'mobilepay'::text])))
+);
 
 
 --
@@ -3345,45 +3849,74 @@ CREATE VIEW giveffektivt.time_distribution_daily AS
             count(1) AS payments
            FROM first_time_by_email
           GROUP BY first_time_by_email.period
-        ), stopped_monthly_donations AS (
-         SELECT a_1.email,
-            date_trunc('day'::text, (a_1.last_donated_at + '1 mon'::interval)) AS stop_period,
-            (- sum(a_1.amount)) AS amount,
-            a_1.frequency
-           FROM ( SELECT DISTINCT ON (s.donation_id) s.email,
-                    s.charged_at AS last_donated_at,
-                    s.amount,
-                    s.frequency,
-                    s.cancelled
-                   FROM successful_charges s
-                  WHERE (s.frequency = 'monthly'::giveffektivt.donation_frequency)
-                  ORDER BY s.donation_id, s.charged_at DESC) a_1
-          WHERE (((a_1.last_donated_at + '40 days'::interval) < now()) OR a_1.cancelled)
-          GROUP BY a_1.email, (date_trunc('day'::text, (a_1.last_donated_at + '1 mon'::interval))), a_1.frequency
-        ), started_donations AS (
-         SELECT unnamed_subquery.email,
-            unnamed_subquery.period AS start_period,
-            sum(unnamed_subquery.amount) AS amount,
-            unnamed_subquery.frequency
-           FROM ( SELECT DISTINCT ON (successful_charges.donation_id) successful_charges.email,
-                    successful_charges.period,
-                    successful_charges.amount,
-                    successful_charges.frequency
-                   FROM successful_charges
-                  ORDER BY successful_charges.donation_id, successful_charges.charged_at) unnamed_subquery
-          GROUP BY unnamed_subquery.email, unnamed_subquery.period, unnamed_subquery.frequency
         ), changed_donations AS (
-         SELECT a_1.period,
-            a_1.frequency,
-            a_1.amount,
+         WITH successful_charges AS (
+                 SELECT s.period,
+                    s.month,
+                    s.charged_at,
+                    s.email,
+                    s.donation_id,
+                    s.cancelled,
+                    s.amount,
+                    s.method,
+                    s.frequency,
+                    s.bucket
+                   FROM successful_charges s
+                  WHERE (NOT (EXISTS ( SELECT
+                           FROM giveffektivt.donation d_1
+                          WHERE ((d_1.id = s.donation_id) AND (d_1.method = 'Bank transfer'::giveffektivt.payment_method) AND (d_1.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d_1.gateway_metadata ? 'bank_msg'::text)))))
+                ), stopped_monthly_donations AS (
+                 SELECT a_1.email,
+                    date_trunc('day'::text, (a_1.last_donated_at + '1 mon'::interval)) AS stop_period,
+                    (- sum(a_1.amount)) AS amount,
+                    a_1.frequency
+                   FROM ( SELECT DISTINCT ON (s.donation_id) s.email,
+                            s.charged_at AS last_donated_at,
+                            s.amount,
+                            s.frequency,
+                            s.cancelled
+                           FROM successful_charges s
+                          WHERE (s.frequency = 'monthly'::giveffektivt.donation_frequency)
+                          ORDER BY s.donation_id, s.charged_at DESC) a_1
+                  WHERE (((a_1.last_donated_at + '40 days'::interval) < now()) OR a_1.cancelled)
+                  GROUP BY a_1.email, (date_trunc('day'::text, (a_1.last_donated_at + '1 mon'::interval))), a_1.frequency
+                ), started_donations AS (
+                 SELECT unnamed_subquery.email,
+                    unnamed_subquery.period AS start_period,
+                    sum(unnamed_subquery.amount) AS amount,
+                    unnamed_subquery.frequency
+                   FROM ( SELECT DISTINCT ON (successful_charges.donation_id) successful_charges.email,
+                            successful_charges.period,
+                            successful_charges.amount,
+                            successful_charges.frequency
+                           FROM successful_charges
+                          ORDER BY successful_charges.donation_id, successful_charges.charged_at) unnamed_subquery
+                  GROUP BY unnamed_subquery.email, unnamed_subquery.period, unnamed_subquery.frequency
+                ), changed_donations AS (
+                 SELECT a_1.period,
+                    a_1.frequency,
+                    a_1.amount,
+                    b_1.bucket
+                   FROM (( SELECT COALESCE(a_2.start_period, b_2.stop_period) AS period,
+                            COALESCE(a_2.frequency, b_2.frequency) AS frequency,
+                            (sum(COALESCE(a_2.amount, (0)::numeric)) + sum(COALESCE(b_2.amount, (0)::numeric))) AS amount
+                           FROM (started_donations a_2
+                             FULL JOIN stopped_monthly_donations b_2 ON (((a_2.email = b_2.email) AND (a_2.frequency = b_2.frequency) AND (date_trunc('day'::text, a_2.start_period) = date_trunc('day'::text, b_2.stop_period)))))
+                          GROUP BY COALESCE(a_2.email, b_2.email), COALESCE(a_2.frequency, b_2.frequency), COALESCE(a_2.start_period, b_2.stop_period)) a_1
+                     JOIN buckets b_1 ON (((a_1.frequency = b_1.frequency) AND (abs(a_1.amount) > (b_1.start)::numeric) AND (abs(a_1.amount) <= (b_1.stop)::numeric))))
+                )
+         SELECT changed_donations.period,
+            changed_donations.frequency,
+            changed_donations.amount,
+            changed_donations.bucket
+           FROM changed_donations
+        UNION ALL
+         SELECT date_trunc('day'::text, e.charged_at) AS date_trunc,
+            e.frequency,
+            e.amount,
             b_1.bucket
-           FROM (( SELECT COALESCE(a_2.start_period, b_2.stop_period) AS period,
-                    COALESCE(a_2.frequency, b_2.frequency) AS frequency,
-                    (sum(COALESCE(a_2.amount, (0)::numeric)) + sum(COALESCE(b_2.amount, (0)::numeric))) AS amount
-                   FROM (started_donations a_2
-                     FULL JOIN stopped_monthly_donations b_2 ON (((a_2.email = b_2.email) AND (a_2.frequency = b_2.frequency) AND (date_trunc('day'::text, a_2.start_period) = date_trunc('day'::text, b_2.stop_period)))))
-                  GROUP BY COALESCE(a_2.email, b_2.email), COALESCE(a_2.frequency, b_2.frequency), COALESCE(a_2.start_period, b_2.stop_period)) a_1
-             JOIN buckets b_1 ON (((a_1.frequency = b_1.frequency) AND (abs(a_1.amount) > (b_1.start)::numeric) AND (abs(a_1.amount) <= (b_1.stop)::numeric))))
+           FROM (giveffektivt.bank_value_events e
+             JOIN buckets b_1 ON (((e.frequency = b_1.frequency) AND (abs(e.amount) > (b_1.start)::numeric) AND (abs(e.amount) <= (b_1.stop)::numeric))))
         ), value_added_lost AS (
          SELECT changed_donations.period,
             changed_donations.frequency,
@@ -3759,45 +4292,74 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
             count(1) AS payments
            FROM first_time_by_email
           GROUP BY first_time_by_email.period
-        ), stopped_monthly_donations AS (
-         SELECT a_1.email,
-            date_trunc('month'::text, (a_1.last_donated_at + '1 mon'::interval)) AS stop_period,
-            (- sum(a_1.amount)) AS amount,
-            a_1.frequency
-           FROM ( SELECT DISTINCT ON (s.donation_id) s.email,
-                    s.charged_at AS last_donated_at,
-                    s.amount,
-                    s.frequency,
-                    s.cancelled
-                   FROM successful_charges s
-                  WHERE (s.frequency = 'monthly'::giveffektivt.donation_frequency)
-                  ORDER BY s.donation_id, s.charged_at DESC) a_1
-          WHERE (((a_1.last_donated_at + '40 days'::interval) < now()) OR a_1.cancelled)
-          GROUP BY a_1.email, (date_trunc('month'::text, (a_1.last_donated_at + '1 mon'::interval))), a_1.frequency
-        ), started_donations AS (
-         SELECT unnamed_subquery.email,
-            unnamed_subquery.period AS start_period,
-            sum(unnamed_subquery.amount) AS amount,
-            unnamed_subquery.frequency
-           FROM ( SELECT DISTINCT ON (successful_charges.donation_id) successful_charges.email,
-                    successful_charges.period,
-                    successful_charges.amount,
-                    successful_charges.frequency
-                   FROM successful_charges
-                  ORDER BY successful_charges.donation_id, successful_charges.charged_at) unnamed_subquery
-          GROUP BY unnamed_subquery.email, unnamed_subquery.period, unnamed_subquery.frequency
         ), changed_donations AS (
-         SELECT a_1.period,
-            a_1.frequency,
-            a_1.amount,
+         WITH successful_charges AS (
+                 SELECT s.period,
+                    s.month,
+                    s.charged_at,
+                    s.email,
+                    s.donation_id,
+                    s.cancelled,
+                    s.amount,
+                    s.method,
+                    s.frequency,
+                    s.bucket
+                   FROM successful_charges s
+                  WHERE (NOT (EXISTS ( SELECT
+                           FROM giveffektivt.donation d_1
+                          WHERE ((d_1.id = s.donation_id) AND (d_1.method = 'Bank transfer'::giveffektivt.payment_method) AND (d_1.frequency = 'monthly'::giveffektivt.donation_frequency) AND (d_1.gateway_metadata ? 'bank_msg'::text)))))
+                ), stopped_monthly_donations AS (
+                 SELECT a_1.email,
+                    date_trunc('month'::text, (a_1.last_donated_at + '1 mon'::interval)) AS stop_period,
+                    (- sum(a_1.amount)) AS amount,
+                    a_1.frequency
+                   FROM ( SELECT DISTINCT ON (s.donation_id) s.email,
+                            s.charged_at AS last_donated_at,
+                            s.amount,
+                            s.frequency,
+                            s.cancelled
+                           FROM successful_charges s
+                          WHERE (s.frequency = 'monthly'::giveffektivt.donation_frequency)
+                          ORDER BY s.donation_id, s.charged_at DESC) a_1
+                  WHERE (((a_1.last_donated_at + '40 days'::interval) < now()) OR a_1.cancelled)
+                  GROUP BY a_1.email, (date_trunc('month'::text, (a_1.last_donated_at + '1 mon'::interval))), a_1.frequency
+                ), started_donations AS (
+                 SELECT unnamed_subquery.email,
+                    unnamed_subquery.period AS start_period,
+                    sum(unnamed_subquery.amount) AS amount,
+                    unnamed_subquery.frequency
+                   FROM ( SELECT DISTINCT ON (successful_charges.donation_id) successful_charges.email,
+                            successful_charges.period,
+                            successful_charges.amount,
+                            successful_charges.frequency
+                           FROM successful_charges
+                          ORDER BY successful_charges.donation_id, successful_charges.charged_at) unnamed_subquery
+                  GROUP BY unnamed_subquery.email, unnamed_subquery.period, unnamed_subquery.frequency
+                ), changed_donations AS (
+                 SELECT a_1.period,
+                    a_1.frequency,
+                    a_1.amount,
+                    b_1.bucket
+                   FROM (( SELECT COALESCE(a_2.start_period, b_2.stop_period) AS period,
+                            COALESCE(a_2.frequency, b_2.frequency) AS frequency,
+                            (sum(COALESCE(a_2.amount, (0)::numeric)) + sum(COALESCE(b_2.amount, (0)::numeric))) AS amount
+                           FROM (started_donations a_2
+                             FULL JOIN stopped_monthly_donations b_2 ON (((a_2.email = b_2.email) AND (a_2.frequency = b_2.frequency) AND ((date_trunc('month'::text, a_2.start_period) = date_trunc('month'::text, b_2.stop_period)) OR (date_trunc('month'::text, a_2.start_period) = date_trunc('month'::text, (b_2.stop_period - '1 mon'::interval)))))))
+                          GROUP BY COALESCE(a_2.email, b_2.email), COALESCE(a_2.frequency, b_2.frequency), COALESCE(a_2.start_period, b_2.stop_period)) a_1
+                     JOIN buckets b_1 ON (((a_1.frequency = b_1.frequency) AND (abs(a_1.amount) > (b_1.start)::numeric) AND (abs(a_1.amount) <= (b_1.stop)::numeric))))
+                )
+         SELECT changed_donations.period,
+            changed_donations.frequency,
+            changed_donations.amount,
+            changed_donations.bucket
+           FROM changed_donations
+        UNION ALL
+         SELECT date_trunc('month'::text, e.charged_at) AS date_trunc,
+            e.frequency,
+            e.amount,
             b_1.bucket
-           FROM (( SELECT COALESCE(a_2.start_period, b_2.stop_period) AS period,
-                    COALESCE(a_2.frequency, b_2.frequency) AS frequency,
-                    (sum(COALESCE(a_2.amount, (0)::numeric)) + sum(COALESCE(b_2.amount, (0)::numeric))) AS amount
-                   FROM (started_donations a_2
-                     FULL JOIN stopped_monthly_donations b_2 ON (((a_2.email = b_2.email) AND (a_2.frequency = b_2.frequency) AND ((date_trunc('month'::text, a_2.start_period) = date_trunc('month'::text, b_2.stop_period)) OR (date_trunc('month'::text, a_2.start_period) = date_trunc('month'::text, (b_2.stop_period - '1 mon'::interval)))))))
-                  GROUP BY COALESCE(a_2.email, b_2.email), COALESCE(a_2.frequency, b_2.frequency), COALESCE(a_2.start_period, b_2.stop_period)) a_1
-             JOIN buckets b_1 ON (((a_1.frequency = b_1.frequency) AND (abs(a_1.amount) > (b_1.start)::numeric) AND (abs(a_1.amount) <= (b_1.stop)::numeric))))
+           FROM (giveffektivt.bank_value_events e
+             JOIN buckets b_1 ON (((e.frequency = b_1.frequency) AND (abs(e.amount) > (b_1.start)::numeric) AND (abs(e.amount) <= (b_1.stop)::numeric))))
         ), value_added_lost AS (
          SELECT changed_donations.period,
             changed_donations.frequency,
@@ -4179,7 +4741,8 @@ CREATE VIEW giveffektivt.value_lost_analysis AS
                               WHERE (cd.donation_id = m.donation_id))) THEN 'once'::giveffektivt.donation_frequency
                             ELSE cd.frequency
                         END AS frequency
-                   FROM giveffektivt.charged_donations_internal cd) a
+                   FROM giveffektivt.charged_donations_internal cd
+                  WHERE (NOT ((cd.method = 'Bank transfer'::giveffektivt.payment_method) AND (cd.frequency = 'monthly'::giveffektivt.donation_frequency) AND (cd.donation_gateway_metadata ? 'bank_msg'::text)))) a
              JOIN buckets b ON (((a.frequency = b.frequency) AND (a.amount > (b.start)::numeric) AND (a.amount <= (b.stop)::numeric))))
         ), first_time_donations AS (
          SELECT unnamed_subquery.period,
@@ -4242,7 +4805,23 @@ CREATE VIEW giveffektivt.value_lost_analysis AS
     email,
     has_active_donation,
     bucket
-   FROM changed_donations
+   FROM ( SELECT changed_donations.period,
+            changed_donations.frequency,
+            changed_donations.amount,
+            changed_donations.email,
+            changed_donations.has_active_donation,
+            changed_donations.bucket
+           FROM changed_donations
+        UNION ALL
+         SELECT date_trunc('month'::text, e.charged_at) AS date_trunc,
+            e.frequency,
+            e.amount,
+            d.email,
+            e.has_active_donation,
+            b.bucket
+           FROM ((giveffektivt.bank_value_events e
+             JOIN giveffektivt.donor d ON ((e.donor_id = d.id)))
+             JOIN buckets b ON (((e.frequency = b.frequency) AND (abs(e.amount) > (b.start)::numeric) AND (abs(e.amount) <= (b.stop)::numeric))))) changes
   WHERE ((amount < (0)::numeric) AND (period <= now()))
   ORDER BY period DESC, amount;
 
@@ -4344,6 +4923,38 @@ ALTER TABLE ONLY giveffektivt.audit_log
 
 
 --
+-- Name: bank_rule bank_rule_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.bank_rule
+    ADD CONSTRAINT bank_rule_pkey PRIMARY KEY (description);
+
+
+--
+-- Name: bank_transaction bank_transaction_booked_value_date_amount_balance_occurrenc_key; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.bank_transaction
+    ADD CONSTRAINT bank_transaction_booked_value_date_amount_balance_occurrenc_key UNIQUE (booked, value_date, amount, balance, occurrence);
+
+
+--
+-- Name: bank_transaction bank_transaction_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.bank_transaction
+    ADD CONSTRAINT bank_transaction_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bank_transaction bank_transaction_settlement_key; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.bank_transaction
+    ADD CONSTRAINT bank_transaction_settlement_key UNIQUE (settlement);
+
+
+--
 -- Name: charge charge_id_donation_id_uniq; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
 --
 
@@ -4400,11 +5011,11 @@ ALTER TABLE ONLY giveffektivt.max_tax_deduction
 
 
 --
--- Name: ops_budget ops_budget_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+-- Name: provider_payout provider_payout_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
 --
 
-ALTER TABLE ONLY giveffektivt.ops_budget
-    ADD CONSTRAINT ops_budget_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY giveffektivt.provider_payout
+    ADD CONSTRAINT provider_payout_pkey PRIMARY KEY (key);
 
 
 --
@@ -4461,10 +5072,38 @@ CREATE INDEX audit_log_table_name_idx ON giveffektivt.audit_log USING btree (tab
 
 
 --
+-- Name: bank_chronology; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX bank_chronology ON giveffektivt.bank_transaction USING btree (booked, id);
+
+
+--
+-- Name: bank_unmatched; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX bank_unmatched ON giveffektivt.bank_transaction USING btree (kind, booked) WHERE (matched_at IS NULL);
+
+
+--
+-- Name: charge_bank_transaction; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX charge_bank_transaction ON giveffektivt.charge USING btree (bank_transaction_id) WHERE (bank_transaction_id IS NOT NULL);
+
+
+--
 -- Name: charge_company_receipt_candidates_idx; Type: INDEX; Schema: giveffektivt; Owner: -
 --
 
 CREATE INDEX charge_company_receipt_candidates_idx ON giveffektivt.charge USING btree (created_at, id) WHERE ((status = 'charged'::giveffektivt.charge_status) AND (company_receipt_status = 'pending'::text));
+
+
+--
+-- Name: charge_quickpay_reference; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX charge_quickpay_reference ON giveffektivt.charge USING btree (((gateway_metadata ->> 'quickpay_id'::text))) WHERE (gateway_metadata ? 'quickpay_id'::text);
 
 
 --
@@ -4475,10 +5114,31 @@ CREATE INDEX charge_transfer_donation_earmark_idx ON giveffektivt.charge_transfe
 
 
 --
+-- Name: donation_bank_msg; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX donation_bank_msg ON giveffektivt.donation USING btree (((gateway_metadata ->> 'bank_msg'::text)), created_at DESC) WHERE (method = 'Bank transfer'::giveffektivt.payment_method);
+
+
+--
 -- Name: donor_unique_email_tin; Type: INDEX; Schema: giveffektivt; Owner: -
 --
 
 CREATE UNIQUE INDEX donor_unique_email_tin ON giveffektivt.donor USING btree (email, COALESCE(tin, ''::text));
+
+
+--
+-- Name: provider_payout_amount; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX provider_payout_amount ON giveffektivt.provider_payout USING btree (amount, paid);
+
+
+--
+-- Name: transfer_bank_transaction; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX transfer_bank_transaction ON giveffektivt.transfer USING btree (bank_transaction_id) WHERE (bank_transaction_id IS NOT NULL);
 
 
 --
@@ -4550,6 +5210,13 @@ CREATE TRIGGER donor_update_timestamp BEFORE UPDATE ON giveffektivt.donor FOR EA
 
 
 --
+-- Name: donation earmark_sum_check; Type: TRIGGER; Schema: giveffektivt; Owner: -
+--
+
+CREATE CONSTRAINT TRIGGER earmark_sum_check AFTER INSERT OR UPDATE OF id, amount ON giveffektivt.donation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION giveffektivt.earmark_sum_check();
+
+
+--
 -- Name: earmark earmark_sum_check; Type: TRIGGER; Schema: giveffektivt; Owner: -
 --
 
@@ -4596,13 +5263,6 @@ CREATE TRIGGER initialize_company_receipt_status BEFORE INSERT ON giveffektivt.c
 --
 
 CREATE TRIGGER max_tax_deduction_update_timestamp BEFORE UPDATE ON giveffektivt.max_tax_deduction FOR EACH ROW EXECUTE FUNCTION giveffektivt.trigger_update_timestamp();
-
-
---
--- Name: ops_budget ops_budget_update_timestamp; Type: TRIGGER; Schema: giveffektivt; Owner: -
---
-
-CREATE TRIGGER ops_budget_update_timestamp BEFORE UPDATE ON giveffektivt.ops_budget FOR EACH ROW EXECUTE FUNCTION giveffektivt.trigger_update_timestamp();
 
 
 --
@@ -4779,6 +5439,14 @@ ALTER TABLE ONLY giveffektivt.gavebrev
 
 
 --
+-- Name: charge charge_bank_transaction_id_fkey; Type: FK CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.charge
+    ADD CONSTRAINT charge_bank_transaction_id_fkey FOREIGN KEY (bank_transaction_id) REFERENCES giveffektivt.bank_transaction(id);
+
+
+--
 -- Name: charge_transfer charge_transfer_charge_id_donation_id_fkey; Type: FK CONSTRAINT; Schema: giveffektivt; Owner: -
 --
 
@@ -4816,6 +5484,14 @@ ALTER TABLE ONLY giveffektivt.earmark
 
 ALTER TABLE ONLY giveffektivt.survey
     ADD CONSTRAINT survey_donor_id_fkey FOREIGN KEY (donor_id) REFERENCES giveffektivt.donor(id);
+
+
+--
+-- Name: transfer transfer_bank_transaction_id_fkey; Type: FK CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.transfer
+    ADD CONSTRAINT transfer_bank_transaction_id_fkey FOREIGN KEY (bank_transaction_id) REFERENCES giveffektivt.bank_transaction(id);
 
 
 --
@@ -4926,4 +5602,6 @@ INSERT INTO giveffektivt.schema_migrations (version) VALUES
     ('20261001230906'),
     ('20261115101104'),
     ('20261121212433'),
+    ('20261219203542'),
+    ('20261226125342'),
     ('99999999999999');

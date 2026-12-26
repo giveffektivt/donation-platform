@@ -1,4 +1,7 @@
-import { getDonationRecipientLabel } from "src/donation/recipients";
+import {
+  getDonationEarmarkLabel,
+  getDonationRecipientLabel,
+} from "src/donation/recipients";
 import { DonationRecipient, PaymentMethod } from "src/donation/types";
 
 type NorwegianOrg = {
@@ -177,53 +180,49 @@ export const norwegianOrganizationCatalog = [
 export const norwegianCauseAreas = [
   {
     id: -1,
-    name: "Smart fordeling",
-    description: "Smart fordeling",
+    standardRecipient: DonationRecipient.SmartFordeling,
     standardPercentageShare: 100,
-    standardOrganizationId: -1,
     isActive: false,
   },
   {
     id: 1,
-    name: "Global sundhed og fattigdom",
-    description: "Global sundhed og fattigdom",
+    standardRecipient: DonationRecipient.SmartFordelingGlobal,
     standardPercentageShare: 0,
-    standardOrganizationId: 1,
     isActive: true,
   },
   {
     id: 2,
-    name: "Dyrevelfærd og fødevareomstilling",
-    description: "Dyrevelfærd og fødevareomstilling",
+    standardRecipient: DonationRecipient.SmartFordelingDyr,
     standardPercentageShare: 0,
-    standardOrganizationId: 20,
     isActive: true,
   },
   {
     id: 4,
-    name: "Giv Effektivts arbejde og vækst",
-    description: "Giv Effektivts arbejde og vækst",
+    standardRecipient: DonationRecipient.Drift,
     standardPercentageShare: 0,
-    standardOrganizationId: 40,
     isActive: true,
   },
   {
     id: 5,
-    name: "Andet",
-    description: "Andet",
+    standardRecipient: DonationRecipient.Andet,
     standardPercentageShare: 0,
-    standardOrganizationId: 50,
     isActive: false,
   },
   {
     id: 99,
-    name: getDonationRecipientLabel(DonationRecipient.Medlemskab),
-    description: getDonationRecipientLabel(DonationRecipient.Medlemskab),
+    standardRecipient: DonationRecipient.Medlemskab,
     standardPercentageShare: 0,
-    standardOrganizationId: 99,
     isActive: false,
   },
-];
+].map(({ standardRecipient, ...area }) => {
+  const name = getDonationEarmarkLabel(standardRecipient);
+  return {
+    ...area,
+    name,
+    description: name,
+    standardOrganizationId: mapToNorwegianOrgId(standardRecipient),
+  };
+});
 
 export const mapFromNorwegianPaymentMethods = (method: number) => {
   switch (method) {
@@ -247,7 +246,7 @@ export const mapFromNorwegianOrgId = (id: number): DonationRecipient => {
   return org.name;
 };
 
-export const mapToNorwegianOrgId = (recipient: string): number => {
+export function mapToNorwegianOrgId(recipient: string): number {
   if (recipient === DonationRecipient.StorVelkendtEffekt) {
     return 1;
   }
@@ -256,19 +255,21 @@ export const mapToNorwegianOrgId = (recipient: string): number => {
     return org.id;
   }
   throw new Error(`Unknown organization ${recipient}`);
-};
+}
 
-export const getDonationRecipientPath = (recipient: string): string => {
-  const label = getDonationRecipientLabel(recipient);
+export function getDonationCauseArea(recipient: string) {
   const org = norwegianOrgs.find(
     (candidate) =>
       candidate.name === recipient ||
       (recipient === DonationRecipient.StorVelkendtEffekt &&
         candidate.id === 1),
   );
-  const causeArea = norwegianCauseAreas.find(
-    (candidate) => candidate.id === org?.causeAreaId,
-  );
+  return norwegianCauseAreas.find((candidate) => candidate.id === org?.causeAreaId);
+}
+
+export const getDonationRecipientPath = (recipient: string): string => {
+  const label = getDonationRecipientLabel(recipient);
+  const causeArea = getDonationCauseArea(recipient);
 
   return causeArea && causeArea.name !== label
     ? `${causeArea.name} > ${label}`

@@ -135,7 +135,7 @@ test("Partial allocations leave exactly their unallocated balance pending", asyn
   ]);
   const pending = await db.query("select amount from transfer_pending where earmark = 'andet'");
   expect(pending.rows).toEqual([{ amount: 400 }]);
-  const distribution = await db.query("select dkk_total, payments_total from pending_distribution where earmark = 'andet'");
+  const distribution = await db.query("select dkk_total, payments_total from pending_by_receipt where earmark = 'andet'");
   expect(distribution.rows).toEqual([{ dkk_total: 400, payments_total: 1 }]);
   const impact = (await getDonationsByEmail(db, fixture.email))[0].impact;
   expect(impact.map((row) => row.amount)).toEqual([600]);

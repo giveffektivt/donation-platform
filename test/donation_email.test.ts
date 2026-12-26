@@ -1,4 +1,5 @@
 import { buildDonationEmailDistribution, DonationRecipient } from "src";
+import { getDonationEarmarkLabel } from "src/donation/recipients";
 import { expect, test } from "vitest";
 
 test("formats Smart fordeling and operations as cause areas", () => {
@@ -67,6 +68,22 @@ test("formats custom global health and poverty recipients below their cause area
     { name: "↳ Myggenet mod malaria", amount: "95 kr" },
     { name: "Giv Effektivts arbejde og vækst", amount: "30 kr" },
     { name: "Sum", amount: "600 kr" },
+  ]);
+});
+
+test("uses the animal welfare cause-area name when the standard earmark stands alone", () => {
+  const recipient = DonationRecipient.SmartFordelingDyr;
+  expect(getDonationEarmarkLabel(recipient)).toBe(
+    "Dyrevelfærd og fødevareomstilling",
+  );
+  expect(
+    buildDonationEmailDistribution({
+      amount: 500,
+      earmarks: [{ recipient, amount: 500 }],
+    }),
+  ).toEqual([
+    { name: "Dyrevelfærd og fødevareomstilling", amount: "500 kr" },
+    { name: "Sum", amount: "500 kr" },
   ]);
 });
 

@@ -11,10 +11,12 @@ export async function getKpi(client: PoolClient): Promise<Kpi> {
   return (await client.query("select * from kpi")).rows[0];
 }
 
-export async function getPendingDistribution(
+export async function getPendingByReceipt(
   client: PoolClient,
-): Promise<PendingDistribution[]> {
-  return (await client.query("select * from pending_distribution")).rows;
+): Promise<(PendingDistribution & { received: boolean })[]> {
+  return (
+    await client.query("select * from pending_by_receipt order by earmark")
+  ).rows;
 }
 
 export async function getTransferOverview(

@@ -1,0 +1,165 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { logout, requireAdmin } from "src/admin/auth";
+import { dbExecuteInTransaction } from "src/db/client";
+import {
+  InputError,
+  addRule,
+  ignore,
+  importStatement,
+  manualMatch,
+  matchQrPayments,
+  matchTransfers,
+  parseStatement,
+  removeRule,
+  restore,
+} from "src/admin/import";
+import { reconcileProviders } from "src/admin/settlements";
+import { sendVouchers } from "src/admin/accounting";
+
+export async function signOut() {
+  await logout();
+}
+
+async function requireMatched(id: string) {
+  const {
+    rows: [row],
+  } = await dbExecuteInTransaction((db) =>
+    db.query("select matched_at,problem from bank_transaction where id=$1", [
+      id,
+    ]),
+  );
+  if (!row?.matched_at)
+    throw new InputError(
+      row?.problem?.split("\n")[0] ?? "Kunne ikke matche udbetalingen.",
+    );
+}
+
+export type Result = { message?: string; error?: string };
+
+export async function perform(form: FormData): Promise<Result> {
+  await requireAdmin();
+  const field = (key: string) => String(form.get(key) ?? "");
+  const picked = () =>
+    form.getAll("picked").flatMap((v) => String(v).split(","));
+  const id = field("id");
+  const rule = form.has("remember") ? field("rule") : null;
+  let message: string | undefined;
+  let imported = false;
+  try {
+    switch (field("action")) {
+      case "import": {
+        const file = form.get("file");
+        if (
+          !(file instanceof File) ||
+          !file.size ||
+          file.size > 10 * 1024 * 1024
+        )
+          throw new InputError("Vælg en CSV-fil på højst 10 MB.");
+        const rows = parseStatement(new Uint8Array(await file.arrayBuffer()));
+        const { added, matched } = await dbExecuteInTransaction((db) =>
+          importStatement(db, rows),
+        );
+        const warnings = await reconcileProviders({ untried: true });
+        message = [
+          `${added} nye posteringer. ${matched} bankposteringer matchet.`,
+          ...warnings,
+        ].join(" ");
+        imported = true;
+        break;
+      }
+      case "match":
+        await dbExecuteInTransaction((db) =>
+          manualMatch(db, id, field("code"), rule),
+        );
+        message = "Betalingen er matchet.";
+        break;
+      case "ignore":
+        await dbExecuteInTransaction((db) => ignore(db, id, rule));
+        message = "Posteringen er markeret som ikke relevant.";
+        break;
+      case "restore":
+        await dbExecuteInTransaction((db) => restore(db, id));
+        message = "Posteringen afventer afstemning igen.";
+        break;
+      case "match_payout":
+        await reconcileProviders({ id, key: field("key") });
+        await requireMatched(id);
+        message = "Udbetalingen er matchet.";
+        break;
+      case "retry": {
+        const warnings = await reconcileProviders({
+          id: id || undefined,
+        });
+        message = [
+          "Afregninger er kontrolleret. Se eventuelle resterende posteringer på siden.",
+          ...warnings,
+        ].join(" ");
+        break;
+      }
+      case "rule": {
+        const code = form.has("code") ? field("code") : null;
+        const count = await dbExecuteInTransaction((db) =>
+          addRule(db, field("description"), code),
+        );
+        message =
+          code === null
+            ? `Reglen er gemt. ${count} åbne posteringer er markeret som ikke relevante.`
+            : `Reglen er gemt. ${count} posteringer er matchet med ${code.trim().toLowerCase()}.`;
+        break;
+      }
+      case "forget": {
+        const count = await dbExecuteInTransaction((db) =>
+          removeRule(db, field("description")),
+        );
+        if (count === null) break;
+        const reopened =
+          count === 0
+            ? "Ingen posteringer skal afstemmes igen."
+            : count === 1
+              ? "1 postering afventer afstemning igen."
+              : `${count} posteringer afventer afstemning igen.`;
+        message = `Reglen er fjernet. ${reopened} Tidligere match er bevaret.`;
+        break;
+      }
+      case "match_qr":
+        await dbExecuteInTransaction((db) => matchQrPayments(db, id, picked()));
+        message = "Udbetalingen er matchet.";
+        break;
+      case "match_transfer":
+        await dbExecuteInTransaction((db) => matchTransfers(db, id, picked()));
+        message = "Overførslen er matchet.";
+        break;
+      case "send": {
+        const count = await sendVouchers(
+          form.getAll("id").map(String),
+          form.has("resend"),
+        );
+        message = `${count} bilag sendt til Saldi.`;
+        break;
+      }
+      default:
+        throw new InputError("Ukendt handling.");
+    }
+  } catch (error) {
+    if (!(error instanceof InputError))
+      console.error(
+        "Adminhandling mislykkedes",
+        field("action"),
+        (error as { code?: string }).code,
+      );
+    return {
+      error:
+        error instanceof InputError
+          ? error.message
+          : "Handlingen mislykkedes. Kontrollér status, eller bed om teknisk hjælp.",
+    };
+  }
+  if (imported && message)
+    redirect(
+      "/admin?" + new URLSearchParams({ vis: "afstem", besked: message }),
+    );
+  revalidatePath("/admin");
+  return { message };
+}

@@ -13,6 +13,10 @@ import {
   PaymentGateway,
   PaymentMethod,
 } from "src";
+import {
+  getDonationEarmarkLabel,
+  transferRecipientLabels,
+} from "./recipients";
 
 export async function getDonationsToEmail(
   client: PoolClient,
@@ -713,14 +717,8 @@ export async function getAggregatedDonationsByEmail(
       with donations as (
         select
           case
-            when cdt.earmark = 'drift' then 'Giv Effektivts arbejde og vækst'
-            when t.recipient = 'Against Malaria Foundation' then 'Myggenet mod malaria'
-            when t.recipient = 'Malaria Consortium' then 'Medicin mod malaria'
-            when t.recipient = 'Helen Keller International' then 'A-vitamin mod fejlernæring'
-            when t.recipient = 'New Incentives' then 'Vacciner til spædbørn'
-            when t.recipient = 'Give Directly' then 'Kontantoverførsler til verdens fattigste'
-            when t.recipient = 'SCI Foundation' then 'Ormekure'
-            else t.recipient::text
+            when cdt.earmark = 'drift' then $3::text
+            else coalesce($2::jsonb ->> t.recipient::text, t.recipient::text)
           end as earmark,
           cdt.amount,
           cdt.charged_at
@@ -744,7 +742,11 @@ export async function getAggregatedDonationsByEmail(
         earmark,
         extract(year from charged_at)
       `,
-      [email],
+      [
+        email,
+        transferRecipientLabels,
+        getDonationEarmarkLabel(DonationRecipient.Drift),
+      ],
     )
   ).rows;
 }
@@ -786,14 +788,8 @@ export async function getDonationsByEmail(
                   else t.unit
                 end,
                 'organization', case
-                  when e.earmark = 'drift' then 'Giv Effektivts arbejde og vækst'
-                  when t.recipient = 'Against Malaria Foundation' then 'Myggenet mod malaria'
-                  when t.recipient = 'Malaria Consortium' then 'Medicin mod malaria'
-                  when t.recipient = 'Helen Keller International' then 'A-vitamin mod fejlernæring'
-                  when t.recipient = 'New Incentives' then 'Vacciner til spædbørn'
-                  when t.recipient = 'Give Directly' then 'Kontantoverførsler til verdens fattigste'
-                  when t.recipient = 'SCI Foundation' then 'Ormekure'
-                  else t.recipient::text
+                  when e.earmark = 'drift' then $3::text
+                  else coalesce($2::jsonb ->> t.recipient::text, t.recipient::text)
                 end,
                 'amount', e.amount,
                 'count', case
@@ -823,7 +819,11 @@ export async function getDonationsByEmail(
       from charged_donations cd
       where cd.email = $1
       `,
-      [email],
+      [
+        email,
+        transferRecipientLabels,
+        getDonationEarmarkLabel(DonationRecipient.Drift),
+      ],
     )
   ).rows;
 }

@@ -3,7 +3,7 @@ import {
   dbClient,
   dbRelease,
   getKpi,
-  getPendingDistribution,
+  getPendingByReceipt,
   getTimeDistribution,
   getTransferOverview,
   getTransferredDistribution,
@@ -21,7 +21,8 @@ type HumanFriendlyEarmark<T> = Omit<T, "earmark"> & { earmark: string };
 
 type KpiResponse = {
   kpi: Kpi;
-  pending: HumanFriendlyEarmark<PendingDistribution>[];
+  pending_received: HumanFriendlyEarmark<PendingDistribution>[];
+  pending_not_received: HumanFriendlyEarmark<PendingDistribution>[];
   transferred: TransferredDistribution[];
   transfer_overview: HumanFriendlyEarmark<TransferredDistribution>[];
   collected: TimeDistribution[];
@@ -109,7 +110,7 @@ async function getKpiResponse(
     const [kpi, pending, transferred, transfer_overview, collected] =
       await Promise.all([
         getKpi(db),
-        getPendingDistribution(db),
+        getPendingByReceipt(db),
         getTransferredDistribution(db),
         getTransferOverview(db),
         getTimeDistribution(db, from, to, useDaily),
@@ -117,7 +118,12 @@ async function getKpiResponse(
 
     return {
       kpi,
-      pending: withHumanFriendlyEarmarks(pending),
+      pending_received: withHumanFriendlyEarmarks(
+        pending.filter((r) => r.received),
+      ),
+      pending_not_received: withHumanFriendlyEarmarks(
+        pending.filter((r) => !r.received),
+      ),
       transferred,
       transfer_overview: withHumanFriendlyEarmarks(transfer_overview),
       collected,
