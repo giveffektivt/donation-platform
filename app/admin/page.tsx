@@ -182,7 +182,7 @@ export default async function Admin({
                 </Submit>
               </ActionForm>
             </div>
-            <div className="columns">
+            <div className="columns voucher-details">
               <section>
                 <h2>Fordeling pr. formål</h2>
                 {data.totals.map((t) => (
@@ -237,67 +237,57 @@ export default async function Admin({
             <h1>{tabs[tab]}</h1>
             {tab === "oversigt" && (
               <div className="columns">
-                <section className="summary">
-                  <h2>Kontostatus</h2>
-                  {b ? (
-                    <>
-                      <p>
-                        Kontoudtog til og med {danishDate(b.day)}
-                        <br />
-                        Importeret {time(b.imported_at)}
-                      </p>
-                      <p className="line">
-                        Saldo <span>{kroner(b.balance)}</span>
-                      </p>
-                      <p className="line">
-                        Reserveret til formål <span>{kroner(b.earmarked)}</span>
-                      </p>
-                      <p className="line">
-                        Reserveret til drift{" "}
-                        <span>{kroner(b.earmarked_ops + b.earmarked_membership)}</span>
-                      </p>
-                      <p className="line">
-                        Mangler til gebyrdækning{" "}
-                        <span>
-                          {b.fee_shortfall == null
-                            ? "Afventer afregning"
-                            : kroner(b.fee_shortfall)}
-                        </span>
-                      </p>
-                      {b.fee_shortfall < 0 && (
-                        <small>
-                          {b.outstanding ? (
-                            "Afstem åbne posteringer, før du overfører penge til gebyrdækning."
-                          ) : (
-                            <>
-                              Overfør {kroner(-b.fee_shortfall)} fra driftskontoen
-                              for at dække gebyrerne, før de reserverede beløb
-                              overføres.
-                            </>
-                          )}
-                        </small>
-                      )}
-                      {!!b.unsent && (
-                        <p className="line">
-                          Overførsler uden bankpostering{" "}
-                          <span>{kroner(b.unsent)}</span>
+                <div className="overview-account">
+                  <section>
+                    <h2>Reserveret til formål</h2>
+                    {b ? (
+                      <>
+                        <strong className="figure">{kroner(b.earmarked)}</strong>
+                        <p>
+                          Kontoudtog til og med {danishDate(b.day)}
+                          <br />
+                          <small>Importeret {time(b.imported_at)}</small>
                         </p>
-                      )}
-                      <p className="line">
-                        Indbetalinger til afstemning{" "}
-                        <span>{kroner(b.reserved)}</span>
-                      </p>
-                      {!!b.outstanding && (
-                        <a href="/admin?vis=afstem">
-                          Afstem {b.outstanding} åbne posteringer →
-                        </a>
-                      )}
-                      {checks && <Control checks={checks} />}
-                    </>
-                  ) : (
-                    <p>Importér det første kontoudtog for at se saldoen.</p>
-                  )}
-                </section>
+                        <div className="account-status">
+                          {!!(b.reserved || b.unsent) && (
+                            <div>
+                              {!!b.reserved && (
+                                <p className="line">
+                                  <a href="/admin?vis=afstem">Indbetalinger til afstemning →</a>
+                                  <span>{kroner(b.reserved)}</span>
+                                </p>
+                              )}
+                              {!!b.unsent && (
+                                <p className="line">
+                                  Overførsler uden bankpostering <span>{kroner(b.unsent)}</span>
+                                </p>
+                              )}
+                            </div>
+                          )}
+                          <div>
+                            <p className="line">
+                              Reserveret til drift{" "}
+                              <span>{kroner(b.earmarked_ops + b.earmarked_membership)}</span>
+                            </p>
+                            <p className="line sub">
+                              Mangler til gebyrdækning{" "}
+                              <span>{b.fee_shortfall == null ? "Afventer afregning" : kroner(b.fee_shortfall)}</span>
+                            </p>
+                            {b.outstanding > 0 && b.fee_shortfall < 0 && (
+                              <p className="line sub">(kan ændre sig, når posteringer afstemmes)</p>
+                            )}
+                          </div>
+                          <p className="line">
+                            <strong>Saldo</strong> <strong>{kroner(b.balance)}</strong>
+                          </p>
+                        </div>
+                      </>
+                    ) : (
+                      <p>Importér det første kontoudtog for at se saldoen.</p>
+                    )}
+                  </section>
+                  {checks && <Control checks={checks} />}
+                </div>
                 <section>
                   <h2>Importér kontoudtog</h2>
                   {b ? (
@@ -326,7 +316,7 @@ export default async function Admin({
                   </ActionForm>
                 </section>
                 {b && (
-                  <section>
+                  <section className="purpose-balances">
                     <h2>Forventede beløb på formålskonti</h2>
                     <p>
                       Når det nyeste kontoudtog er importeret og afstemt, og
@@ -493,36 +483,37 @@ export default async function Admin({
                     </ActionForm>
                   )}
                 </div>
-                {pending && !!transfers.length && (
-                  <section id="overfoersler">
-                    <h2>Overførsler uden bankpostering</h2>
-                    <p>
-                      Overførsler, der endnu ikke er fundet i kontoudtoget.
-                      De matches, når næste kontoudtog importeres.
-                    </p>
-                    {transfers.map((t) => (
-                      <p className="line" key={t.id}>
-                        {danishDate(t.day)} · {t.recipient} ·{" "}
-                        {getDonationEarmarkLabel(t.earmark)}
-                        <span>{kroner(t.amount)}</span>
-                      </p>
-                    ))}
-                  </section>
-                )}
-                {pending && !!payouts.length && (
-                  <section id="udbetalinger">
-                    <h2>Udbetalinger uden bankpostering</h2>
-                    <p>
-                      Udbetalinger fra Clearhaus og MobilePay i perioden, som
-                      ikke er fundet i kontoudtoget.
-                    </p>
-                    {payouts.map((p) => (
-                      <p className="line" key={p.kind + p.paid + p.amount}>
-                        {danishDate(p.paid)} · {provider(p.kind)}
-                        <span>{kroner(p.amount)}</span>
-                      </p>
-                    ))}
-                  </section>
+                {pending && !!(transfers.length || payouts.length) && (
+                  <aside className="statement-notes" aria-label="Til orientering">
+                    {!!transfers.length && (
+                      <details>
+                        <summary>Overførsler uden bankpostering</summary>
+                        <div id="overfoersler">
+                          <p>Overførslerne kan afstemmes, når de fremgår af et kontoudtog.</p>
+                          {transfers.map((t) => (
+                            <p className="line" key={t.id}>
+                              <span>{danishDate(t.day)} · {t.recipient} · {getDonationEarmarkLabel(t.earmark)}</span>
+                              <span>{kroner(t.amount)}</span>
+                            </p>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {!!payouts.length && (
+                      <details>
+                        <summary>Udbetalinger uden bankpostering</summary>
+                        <div id="udbetalinger">
+                          <p>Udbetalinger fra Clearhaus og MobilePay, der endnu ikke er fundet i kontoudtoget.</p>
+                          {payouts.map((p) => (
+                            <p className="line" key={p.kind + p.paid + p.amount}>
+                              <span>{danishDate(p.paid)} · {provider(p.kind)}</span>
+                              <span>{kroner(p.amount)}</span>
+                            </p>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  </aside>
                 )}
                 {!transactions.length && <p>Ingen posteringer at vise.</p>}
                 {transactions.map((t) => (
@@ -577,6 +568,7 @@ export default async function Admin({
                           </ActionForm>
                         ) : (
                           <a
+                            className="button"
                             href={`/admin?vis=afstem&q=${encodeURIComponent(t.description)}`}
                           >
                             Afventende
@@ -878,7 +870,7 @@ function Control({ checks }: { checks: Checks }) {
   ].filter(Boolean);
   return (
     <section className={items.length ? "control" : "control ok"}>
-      <h3>Kontrol</h3>
+      <h2>Kontrol</h2>
       {items.length ? items : <p>Alt stemmer.</p>}
     </section>
   );

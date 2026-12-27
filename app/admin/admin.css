@@ -320,9 +320,8 @@ section {
 }
 .annual-fees th,
 .annual-fees td {
-  padding: 8px;
+  padding: 4px 8px;
   text-align: right;
-  border-bottom: 1px solid var(--line);
 }
 .annual-fees th:first-child {
   padding-left: 0;
@@ -384,6 +383,22 @@ article details form {
   color: var(--muted);
   font-size: 15px;
 }
+.statement-notes {
+  margin-bottom: 20px;
+  color: var(--muted);
+  font-size: 15px;
+}
+.statement-notes details > div {
+  padding-inline-start: 16px;
+}
+.statement-notes p {
+  margin: 4px 0;
+}
+.statement-notes .line {
+  margin: 0;
+  padding: 2px 0;
+  border-top: 0;
+}
 .amount {
   margin-left: auto;
   text-align: right;
@@ -405,6 +420,43 @@ small {
   padding: 12px 0;
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
+}
+.figure {
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  font-family: "ESKlarheitKurrent", "ESKlarheitGrotesk", sans-serif;
+  font-size: clamp(40px, 5vw, 72px);
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+.account-status {
+  display: grid;
+  gap: 20px;
+}
+.account-status .line,
+.purpose-balances .line {
+  padding: 4px 0;
+  border-top: 0;
+  font-variant-numeric: tabular-nums;
+}
+.account-status .line.sub {
+  padding: 0 0 2px 18px;
+}
+.account-status a {
+  border-bottom: 0;
+}
+.account-status a:hover {
+  text-decoration: underline;
+}
+.voucher-details section {
+  padding-top: 0;
+  border-top: 0;
+}
+.voucher-details .line {
+  padding-block: 4px;
+  border-top: 0;
 }
 .voucher-fee {
   margin-top: 12px;
@@ -629,13 +681,9 @@ details pre {
     margin: 40px 0 32px;
   }
 }
-.summary > a {
-  display: inline-block;
-  margin-top: 20px;
-}
-.summary .control {
-  margin-top: 20px;
-  border-color: var(--line);
+.overview-account .control {
+  margin-top: 28px;
+  border-top-color: var(--line);
 }
 .control.ok p {
   color: var(--green);
@@ -649,6 +697,8 @@ details pre {
   display: grid;
   grid-template-columns: 1fr auto auto;
   gap: 12px;
+  padding: 6px 0;
+  border-top: 0;
   color: var(--fg);
   list-style: none;
 }
