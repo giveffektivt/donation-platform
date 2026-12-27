@@ -184,7 +184,7 @@ export async function dashboard(
     ? (
         await db.query<{ earmark: string; amount: number }>(
           `select earmark::text,dkk_total as amount from pending_by_receipt
-          where received and earmark not in ('drift','medlemskab')`,
+          where received`,
         )
       ).rows
     : [];

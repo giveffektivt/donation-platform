@@ -10,6 +10,8 @@ export type Kpi = {
   dkk_total: number;
   dkk_total_ops: number | null;
   dkk_pending_transfer: number;
+  dkk_pending_transfer_ops: number;
+  dkk_pending_transfer_membership: number;
   dkk_last_30_days: number;
   dkk_recurring_next_year: number;
   members_confirmed: number;

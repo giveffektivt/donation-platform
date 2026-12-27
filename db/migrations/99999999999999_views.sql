@@ -1534,13 +1534,14 @@ select
     round(max(t.life_cost_external), 2) as life_cost_external,
     round(max(t.life_cost_external) * max(t.exchange_rate), 2) as life_cost_dkk,
     round(sum(amount) / max(t.exchange_rate) / max(t.life_cost_external), 1) as life_impact,
-    max(charged_at) as computed_at,
+    max(c.created_at) as computed_at,
     case
         when t.created_at > now() then 'Næste overførsel'
         else to_char(t.created_at, 'yyyy-mm-dd')
     end as transferred_at
 from
-    charged_donations_by_transfer_internal cdt
+    charge_earmark_allocations cdt
+    join charge c on c.id = cdt.charge_id
     join transfer t on cdt.transfer_id = t.id
     or (
         cdt.transfer_id is null
@@ -1572,6 +1573,8 @@ select
     recipient
 from
     transfer_overview
+where
+    earmark not in ('drift', 'medlemskab')
 union all
 select
     round(sum(amount)) as total_dkk,
@@ -1602,7 +1605,7 @@ select
     round(sum(amount))::numeric as dkk_total,
     count(distinct cdt.charge_id)::numeric as payments_total
 from
-    charged_donations_by_transfer_internal cdt
+    charge_earmark_allocations cdt
     join transfer t on cdt.transfer_id = t.id
 group by
     t.recipient
@@ -1617,29 +1620,34 @@ select
 create view pending_by_receipt as
 select a.earmark, c.received_at is not null as received,
     sum(a.amount) as dkk_total, count(*)::integer as payments_total
-from charged_donations_by_transfer_internal a
+from charge_earmark_allocations a
 join charge c on c.id = a.charge_id
-where a.transfer_id is null and not coalesce(a.donation_gateway_metadata ? 'quickpay_legacy', false)
-group by a.earmark, received;
+join donation d on d.id = a.donation_id
+where a.transfer_id is null
+    and (c.received_at is not null or not coalesce(d.gateway_metadata ? 'quickpay_legacy', false))
+group by 1, received;
 grant select on pending_by_receipt to everyone;
 
 create view bank_earmark_check as
 with expected as (
     select earmark, dkk_total as amount from pending_by_receipt where received
     union all
-    select ct.earmark, ct.amount from charge_transfer ct join transfer t on t.id = ct.transfer_id
+    select ct.earmark, ct.amount
+    from charge_transfer ct join transfer t on t.id = ct.transfer_id
     where t.bank_transaction_id is null and t.created_at <= now()
 ), actual as (
-    select e.recipient as earmark, e.amount from charge c join earmark e using (donation_id)
+    select e.recipient as earmark, e.amount
+    from charge c join earmark e using (donation_id)
     where c.received_at is not null
     union all
-    select ct.earmark, -ct.amount from charge_transfer ct join transfer t on t.id = ct.transfer_id
+    select ct.earmark, -ct.amount
+    from charge_transfer ct join transfer t on t.id = ct.transfer_id
     where t.bank_transaction_id is not null
 )
 select earmark, coalesce(e.amount, 0) as expected, coalesce(a.amount, 0) as actual
 from (select earmark, sum(amount) as amount from expected group by earmark) e
 full join (select earmark, sum(amount) as amount from actual group by earmark) a using (earmark)
-where earmark not in ('drift','medlemskab') and coalesce(e.amount, 0) <> coalesce(a.amount, 0);
+where coalesce(e.amount, 0) <> coalesce(a.amount, 0);
 grant select on bank_earmark_check to writer;
 
 create view bank_budget as
@@ -1647,18 +1655,23 @@ with latest as (
     select booked, balance, imported_at from bank_transaction where kind <> 'external' order by booked desc, id desc limit 1
 ), unresolved as (
     select coalesce(sum(amount) filter (where amount > 0), 0) as reserved,
-        count(*)::int as outstanding, count(*) filter (where kind in ('clearhaus','mobilepay')) as settlements
+        count(*)::int as outstanding, count(*) filter (where kind in ('clearhaus','mobilepay','mobilepay_qr')) as settlements
     from bank_transaction where matched_at is null and kind <> 'ignored'
 ), pending as (
-    select coalesce(sum(dkk_total), 0) as earmarked from pending_by_receipt
-    where received and earmark not in ('drift','medlemskab')
+    select coalesce(sum(dkk_total) filter (where earmark not in ('drift','medlemskab')), 0) as earmarked,
+        coalesce(sum(dkk_total) filter (where earmark = 'drift'), 0) as earmarked_ops,
+        coalesce(sum(dkk_total) filter (where earmark = 'medlemskab'), 0) as earmarked_membership
+    from pending_by_receipt where received
 ), unsent as (
     select coalesce(sum(ct.amount), 0) as unsent from charge_transfer ct join transfer t on t.id = ct.transfer_id
-    where t.bank_transaction_id is null and t.created_at <= now() and ct.earmark not in ('drift','medlemskab')
+    where t.bank_transaction_id is null and t.created_at <= now()
+), budget as (
+    select l.*, u.*, p.*, s.unsent,
+        case when settlements = 0 then balance - reserved - earmarked - unsent end as available
+    from latest l cross join unresolved u cross join pending p cross join unsent s
 )
-select l.*, u.*, p.earmarked, s.unsent,
-    case when settlements = 0 then balance - reserved - earmarked - unsent end as available
-from latest l cross join unresolved u cross join pending p cross join unsent s;
+select *, case when available is not null then least(available - earmarked_ops - earmarked_membership, 0) end as fee_shortfall
+from budget;
 grant select on bank_budget to writer;
 
 create view bank_value_events as
@@ -2429,14 +2442,16 @@ select
 --------------------------------------
 create view transfer_pending as
 select
-    charged_at,
-    amount,
-    earmark
+    c.created_at as charged_at,
+    a.amount,
+    a.earmark
 from
-    charged_donations_by_transfer_internal cdt
+    charge_earmark_allocations a
+    join charge c on c.id = a.charge_id
+    join donation d on d.id = a.donation_id
 where
-    transfer_id is null
-    and not coalesce(donation_gateway_metadata ? 'quickpay_legacy', false)
+    a.transfer_id is null
+    and (c.received_at is not null or not coalesce(d.gateway_metadata ? 'quickpay_legacy', false))
 order by
     charged_at;
 
@@ -2460,20 +2475,17 @@ with
     ),
     dkk_pending_transfer as (
         select
-            coalesce((select earmarked from bank_budget), 0) as dkk_pending_transfer,
+            coalesce((select sum(dkk_total) from pending_by_receipt where received), 0) as dkk_pending_transfer,
             floor(extract(epoch from (now() - min(charged_at)))) as oldest_pending_donation_age
         from
             transfer_pending
-        where
-            earmark != 'drift'
     ),
     dkk_pending_transfer_ops as (
         select
-            coalesce(round(sum(amount))::numeric, 0) as dkk_pending_transfer_ops
+            coalesce(round(sum(amount) filter (where earmark = 'drift'))::numeric, 0) as dkk_pending_transfer_ops,
+            coalesce(round(sum(amount) filter (where earmark = 'medlemskab'))::numeric, 0) as dkk_pending_transfer_membership
         from
             transfer_pending
-        where
-            earmark = 'drift'
     ),
     dkk_last_30_days as (
         select

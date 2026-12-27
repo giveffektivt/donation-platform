@@ -41,6 +41,8 @@ test("Expected Saldi balances show Smart fordeling first and order other earmark
     { earmark: "smart-fordeling-dyr", amount: 200 },
     { earmark: "smart-fordeling", amount: 100 },
     { earmark: "smart-fordeling-global", amount: 50 },
+    { earmark: "medlemskab", amount: 75 },
+    { earmark: "drift", amount: 250 },
   ]);
   expect(groups.map(({ heading, rows }) => ({
     heading,
@@ -55,6 +57,7 @@ test("Expected Saldi balances show Smart fordeling first and order other earmark
       heading: "Dyrevelfærd og fødevareomstilling",
       lines: [["Smart fordeling", 200], ["Dyrevelfærd", 600]],
     },
+    { heading: undefined, lines: [["Giv Effektivts arbejde og vækst", 250], ["Giv Effektivts medlemskab", 75]] },
   ]);
 });
 
@@ -317,6 +320,90 @@ test("Internal transfers change the amount available for operations without matc
   expect(await available()).toBe(5000);
 });
 
+test.each(["split", "net"])("Operations transfers clear the full earmarks with a %s bank payout", async (mode) => {
+  const db = await client;
+  const rows = [];
+  for (const [earmark, amount] of [["drift", 200000], ["medlemskab", 50000]] as const) {
+    const { rows: [donation] } = await db.query(`select id,gateway_metadata->>'bank_msg' as code from register_donation(
+      p_amount=>$1,p_frequency=>'once',p_gateway=>'Bank transfer',p_method=>'Bank transfer',p_tax_deductible=>false,
+      p_email=>'donor@example.org',p_name=>'Test Nielsen',
+      p_earmarks=>jsonb_build_array(jsonb_build_object('recipient',$2::text,'amount',$1::numeric)))`, [amount, earmark]);
+    rows.push({ ...donation, earmark, amount });
+  }
+  const fee = line(2, "Gebyrer", -20000, 230000);
+  await importStatement(db, csv([
+    line(1, rows[0].code, 200000),
+    line(1, rows[1].code, 50000, 250000),
+    fee,
+  ]));
+  const rowId = async (text: string) =>
+    (await db.query("select id from bank_transaction where description=$1", [text])).rows[0].id;
+  await ignore(db, await rowId("Gebyrer"), null);
+  const { budget, expected } = await dashboard(db, "oversigt", 1, "", "");
+  expect(budget).toMatchObject({ available: 230000, earmarked: 0, earmarked_ops: 200000, earmarked_membership: 50000, fee_shortfall: -20000 });
+  expect(expected).toHaveLength(2);
+  expect(expected).toEqual(expect.arrayContaining([{ earmark: "drift", amount: 200000 }, { earmark: "medlemskab", amount: 50000 }]));
+  expect((await db.query("select dkk_pending_transfer,dkk_total_ops,dkk_pending_transfer_ops,dkk_pending_transfer_membership from kpi")).rows[0])
+    .toEqual({ dkk_pending_transfer: 250000, dkk_total_ops: 230000, dkk_pending_transfer_ops: 200000, dkk_pending_transfer_membership: 50000 });
+
+  const ids = [];
+  for (const { id, earmark, amount } of rows) {
+    const { rows: [transfer] } = await db.query(`insert into transfer(recipient,earmark,created_at)
+      values ('Giv Effektivt',$1,'2024-03-01') returning id`, [earmark]);
+    await db.query(`insert into charge_transfer(charge_id,donation_id,transfer_id,earmark,amount)
+      select id,donation_id,$2,$3,$4 from charge where donation_id=$1`, [id, transfer.id, earmark, amount]);
+    ids.push(transfer.id);
+  }
+  const afterRegistration = await dashboard(db, "oversigt", 1, "", "");
+  expect(afterRegistration.budget).toMatchObject({ earmarked_ops: 0, earmarked_membership: 0, unsent: 250000, fee_shortfall: -20000 });
+  expect(afterRegistration.checks?.earmarks).toEqual([]);
+
+  if (mode === "split") {
+    expect(await importStatement(db, csv([
+      fee,
+      line(3, "Fra driftskonto", 20000, 250000),
+      line(3, "Til driftskonto", -250000, 0),
+    ]))).toEqual({ added: 2, matched: 1 });
+    await ignore(db, await rowId("Fra driftskonto"), null);
+  } else {
+    expect(await importStatement(db, csv([fee, line(3, "Til driftskonto", -230000, 0)]))).toEqual({ added: 1, matched: 0 });
+    const { transactions: [outgoing] } = await dashboard(db, "afstem", 1, "", "");
+    expect(outgoing.transfers?.flatMap((t) => t.ids)).toEqual(expect.arrayContaining(ids));
+    await matchTransfers(db, outgoing.id, ids);
+  }
+  const outgoing = await voucher(db, await rowId("Til driftskonto"));
+  expect(outgoing).toMatchObject({
+    fee: mode === "split" ? 0 : -20000,
+    totals: [{ earmark: "medlemskab", amount: -50000 }, { earmark: "drift", amount: -200000 }],
+  });
+  const after = await dashboard(db, "oversigt", 1, "", "");
+  expect(after.budget).toMatchObject({ available: 0, earmarked_ops: 0, earmarked_membership: 0, unsent: 0, fee_shortfall: 0 });
+  expect(after.checks?.earmarks).toEqual([]);
+});
+
+test("The overview and KPI include received, unallocated legacy Quickpay payments", async () => {
+  const db = await client;
+  const { id, code } = await register("once");
+  await importStatement(db, csv([line(1, code, 500), line(2, "Gebyrer", -20, 480)]));
+  const { rows: [fee] } = await db.query("select id from bank_transaction where description='Gebyrer'");
+  await ignore(db, fee.id, null);
+  await db.query("update donation set gateway_metadata=gateway_metadata || '{\"quickpay_legacy\":true}'::jsonb where id=$1", [id]);
+  await db.query("insert into charge(donation_id,status,created_at) values ($1,'charged','2024-01-02')", [id]);
+  const { rows: [transfer] } = await db.query(`insert into transfer(recipient,earmark,created_at)
+    values ('Giv Effektivt','drift','2024-02-01') returning id`);
+  await db.query(`insert into charge_transfer(charge_id,donation_id,transfer_id,earmark,amount)
+    select id,donation_id,$2,'drift',100 from charge where donation_id=$1 and received_at is not null`, [id, transfer.id]);
+
+  const { budget, expected, checks } = await dashboard(db, "oversigt", 1, "", "");
+  expect(expected).toHaveLength(2);
+  expect(expected).toEqual(expect.arrayContaining([{ earmark: "drift", amount: 150 }, { earmark: "andet", amount: 250 }]));
+  expect(budget).toMatchObject({ earmarked: 250, earmarked_ops: 150, unsent: 100, fee_shortfall: -20 });
+  expect(checks?.earmarks).toEqual([]);
+  expect((await db.query("select dkk_pending_transfer,dkk_pending_transfer_ops from kpi")).rows[0])
+    .toEqual({ dkk_pending_transfer: 400, dkk_pending_transfer_ops: 150 });
+  expect((await db.query("select 1 from pending_by_receipt where not received")).rowCount).toBe(0);
+});
+
 test("Outgoing rows are matched to transfers, and only transfers that left the account release reserved money", async () => {
   const db = await client;
   const { code } = await register("once");
@@ -401,10 +488,7 @@ test("An outgoing row that includes the bank's transfer fee is matched automatic
   const {
     rows: [row],
   } = await db.query("select id from bank_transaction where description='AMF'");
-  expect((await voucher(db, row.id)).totals).toEqual([
-    { earmark: "andet", amount: -960 },
-    { earmark: "drift", amount: -55 },
-  ]);
+  expect(await voucher(db, row.id)).toMatchObject({ fee: 55, totals: [{ earmark: "andet", amount: -960 }] });
 });
 
 test("Separate bank payments to one recipient on one day are matched to their own transfer records", async () => {
@@ -457,10 +541,7 @@ test("An outgoing row can be matched manually to transfers with a different amou
   } = await dashboard(db, "afstem", 1, "", "");
   expect(row.transfers).toEqual([{ ids: [transfer.id], day: "2024-02-01", recipient: "Evidence Action", earmark: "andet", amount: 250 }]);
   await matchTransfers(db, row.id, [transfer.id]);
-  expect((await voucher(db, row.id)).totals).toEqual([
-    { earmark: "andet", amount: -250 },
-    { earmark: "drift", amount: -150 },
-  ]);
+  expect(await voucher(db, row.id)).toMatchObject({ fee: 150, totals: [{ earmark: "andet", amount: -250 }] });
 });
 
 test("A changed bank text updates an open row instead of duplicating it, and never alters a matched row", async () => {
@@ -627,10 +708,7 @@ test("A MobilePay QR payout is matched by hand to the QR donor's payments, with 
   expect(transactions[0].qr?.map((q) => q.amount).sort()).toEqual([100, 50]);
   await expect(matchQrPayments(db, transactions[0].id, [ids[0]])).rejects.toThrow("mindre end udbetalingen");
   await matchQrPayments(db, transactions[0].id, ids);
-  expect((await voucher(db, transactions[0].id)).totals).toEqual([
-    { earmark: "andet", amount: 150 },
-    { earmark: "drift", amount: -1.5 },
-  ]);
+  expect(await voucher(db, transactions[0].id)).toMatchObject({ fee: 1.5, totals: [{ earmark: "andet", amount: 150 }] });
   expect((await dashboard(db, "oversigt", 1, "", "")).checks?.settlementMismatches).toBe(0);
 
   await db.query("update bank_transaction set fee=0.50 where id=$1", [transactions[0].id]);
@@ -717,10 +795,10 @@ test("When a saved rule cannot create the payment, the reason is shown on the ro
   expect(row.problem).toBe(`Reglen «john smith» → ${code} kunne ikke bruges: koden har flere aktive månedlige donationer.`);
 });
 
-test("A bulk payout must balance, includes membership separately, and reserves only received non-drift amounts", async () => {
+test("A bulk payout must balance and keeps work and growth, membership, and fees separate", async () => {
   const db = await client;
   const refs = [];
-  for (const recipient of ["medlemskab", "andet", "andet"]) {
+  for (const recipient of ["medlemskab", "andet", "drift", "andet"]) {
     const d = await db.query(
       `select id from register_donation(p_amount=>500,p_frequency=>'once',p_gateway=>'Quickpay',p_method=>'Credit card',p_tax_deductible=>false,p_email=>'test@example.org',p_earmarks=>jsonb_build_array(jsonb_build_object('recipient',$1::text,'amount',500)))`,
       [recipient],
@@ -728,34 +806,34 @@ test("A bulk payout must balance, includes membership separately, and reserves o
     const c = await db.query(`insert into charge(donation_id,status) values($1,'charged') returning short_id`, [d.rows[0].id]);
     refs.push({ reference: c.rows[0].short_id, cents: 50000 });
   }
-  await importStatement(db, csv([line(1, "CLEARHAUS", 900, 900)]));
+  await importStatement(db, csv([line(1, "CLEARHAUS", 1400, 1400)]));
   const {
     rows: [row],
-  } = await db.query("select id,booked::text,description,kind,90000 as cents from bank_transaction where kind='clearhaus'");
+  } = await db.query("select id,booked::text,description,kind,140000 as cents from bank_transaction where kind='clearhaus'");
   expect((await db.query("select available from bank_budget")).rows[0].available).toBeNull();
-  const s = { key: "clearhaus:1", fee: 10000, captures: refs.slice(0, 2) };
+  const s = { key: "clearhaus:1", fee: 10000, captures: refs.slice(0, 3) };
   await expect(receive(db, row, { ...s, fee: 100 })).rejects.toThrow("stemmer ikke");
-  await expect(receive(db, row, { ...s, captures: [refs[0], { reference: "unknown", cents: 50000 }] })).rejects.toMatchObject({
-    message: "1 af 2 betalinger kunne ikke matches.",
+  await expect(receive(db, row, { ...s, captures: [refs[0], refs[1], { reference: "unknown", cents: 50000 }] })).rejects.toMatchObject({
+    message: "1 af 3 betalinger kunne ikke matches.",
     details: ["1 × findes ikke i databasen", "", "unknown · 500,00 kr: findes ikke i databasen"],
   });
   expect((await db.query("select * from charge where received_at is not null")).rowCount).toBe(0);
   expect(await receive(db, row, s)).toBe(true);
   expect(await receive(db, row, s)).toBe(false);
-  expect((await db.query("select available from bank_budget")).rows[0].available).toBe(400);
-  expect((await db.query("select dkk_pending_transfer from kpi")).rows[0].dkk_pending_transfer).toBe(500);
+  expect((await db.query("select available,fee_shortfall from bank_budget")).rows[0]).toEqual({ available: 900, fee_shortfall: -100 });
   const data = await voucher(db, row.id);
-  expect(data.totals).toEqual(
-    expect.arrayContaining([
-      { earmark: "medlemskab", amount: 500 },
-      { earmark: "andet", amount: 500 },
-      { earmark: "drift", amount: -100 },
-    ]),
-  );
+  expect(data.fee).toBe(100);
+  expect(data.totals).toEqual([
+    { earmark: "andet", amount: 500 },
+    { earmark: "medlemskab", amount: 500 },
+    { earmark: "drift", amount: 500 },
+  ]);
   expect((await pdf(data)).subarray(0, 4).toString()).toBe("%PDF");
-  expect((await db.query("select received,dkk_total from pending_by_receipt order by received")).rows).toEqual([
-    { received: false, dkk_total: 500 },
-    { received: true, dkk_total: 500 },
+  expect((await db.query("select received,earmark,dkk_total from pending_by_receipt order by received,earmark::text")).rows).toEqual([
+    { received: false, earmark: "andet", dkk_total: 500 },
+    { received: true, earmark: "andet", dkk_total: 500 },
+    { received: true, earmark: "drift", dkk_total: 500 },
+    { received: true, earmark: "medlemskab", dkk_total: 500 },
   ]);
 });
 
@@ -781,7 +859,7 @@ test("Control flags payments that never arrive, stale or unfunded transfers, and
   ]);
   await db.query(`insert into transfer(recipient,earmark,created_at) values ('Evidence Action','andet','2024-01-10'),('Evidence Action','andet','9999-12-31')`);
   const before = await dashboard(db, "oversigt", 1, "", "");
-  expect(before.expected).toEqual([{ earmark: "andet", amount: 250 }]);
+  expect(before.expected).toEqual(expect.arrayContaining([{ earmark: "andet", amount: 250 }, { earmark: "drift", amount: 250 }]));
   expect(before.checks).toMatchObject({ transfers: 1, unreceived: 1, unfunded: 1, legacy: 0, earmarks: [{ earmark: "myggenet", expected: 500, actual: 0 }] });
   await db.query("update charge set bank_transaction_id=(select id from bank_transaction where description='rente'),received_at='2024-03-01' where id=$1", [charge.id]);
   const after = await dashboard(db, "oversigt", 1, "", "");

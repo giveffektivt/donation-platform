@@ -2,7 +2,6 @@ import type { NextRequest } from "next/server";
 import {
   dbClient,
   dbRelease,
-  DonationRecipient,
   getKpi,
   getPendingByReceipt,
   getTimeDistribution,
@@ -118,18 +117,14 @@ async function getKpiResponse(
         getTimeDistribution(db, from, to, useDaily),
       ]);
 
-    const pendingForCauses = pending.filter(
-      (r) => r.earmark !== DonationRecipient.Drift,
-    );
-
     return {
       kpi,
       pending_received: withHumanFriendlyEarmarks(
-        pendingForCauses.filter((r) => r.received),
+        pending.filter((r) => r.received),
         getDonationEarmarkLabel,
       ),
       pending_not_received: withHumanFriendlyEarmarks(
-        pendingForCauses.filter((r) => !r.received),
+        pending.filter((r) => !r.received),
         getDonationEarmarkLabel,
       ),
       transferred,

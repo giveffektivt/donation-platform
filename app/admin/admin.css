@@ -175,8 +175,7 @@ em {
   text-align: center;
 }
 h1,
-h2,
-.figure {
+h2 {
   font-family: "ESKlarheitKurrent", "ESKlarheitGrotesk", sans-serif;
 }
 h1,
@@ -396,23 +395,14 @@ small,
 small {
   font-size: 14px;
 }
-.figure {
-  display: block;
-  margin: 8px 0 16px;
-  font-size: clamp(40px, 5vw, 72px);
-  font-weight: 400;
-  line-height: 1.1;
-  letter-spacing: -0.03em;
-}
-.figure.pending {
-  font-size: 32px;
-  color: var(--muted);
-}
 .line {
   margin: 0;
   padding: 12px 0;
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
+}
+.voucher-fee {
+  margin-top: 12px;
 }
 .expected-group {
   margin-bottom: 20px;

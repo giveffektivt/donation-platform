@@ -17,8 +17,6 @@ export const time = (at: Date) =>
     dateStyle: "short",
     timeStyle: "short",
   });
-export const feeLabel = (amount: number) =>
-  amount < 0 ? "Gebyr og kursdifference" : "Gebyr";
 
 type Allocation = { earmark: string; amount: number };
 type Voucher = {
@@ -48,13 +46,12 @@ export async function voucher(db: PoolClient, id: string) {
     totals as (select earmark,sum(amount) as amount from (
       select e.recipient::text as earmark,e.amount from charge c join earmark e using(donation_id) where c.bank_transaction_id=$1
       union all select ct.earmark::text,-ct.amount from transfer t join charge_transfer ct on ct.transfer_id=t.id where t.bank_transaction_id=$1
-      union all select 'drift',-fee from bank where fee<>0
     ) t group by earmark)
     select id,booked::text,amount,fee,sent_at,matched_rule,
       coalesce(case when kind='bank' then (select msg from details where msg is not null limit 1) end,description) as description,
       (select jsonb_agg(to_jsonb(d)-'msg' order by code) from details d) as charges,
       (select jsonb_agg(t order by earmark='drift',earmark) from totals t) as totals
-    from bank where amount+fee=(select sum(amount) from details) and amount=(select sum(amount) from totals)`,
+    from bank where amount+fee=(select sum(amount) from details) and amount+fee=(select sum(amount) from totals)`,
     [id],
   );
   if (!data)
@@ -62,6 +59,17 @@ export async function voucher(db: PoolClient, id: string) {
       "Bilaget findes ikke eller stemmer ikke med posteringen.",
     );
   return data;
+}
+
+export function voucherFeeLabel(v: Voucher) {
+  if (v.amount >= 0) return "Gebyr";
+  if (
+    v.fee < 0 &&
+    v.totals.every(({ earmark }) => earmark === "drift" || earmark === "medlemskab")
+  ) {
+    return "Modregning af gebyrer";
+  }
+  return "Gebyr og kursdifference";
 }
 
 export function pdf(v: Voucher) {
@@ -102,6 +110,10 @@ export function pdf(v: Voucher) {
   title("Fordeling pr. formål");
   for (const entry of v.totals)
     item(getDonationEarmarkLabel(entry.earmark), entry.amount);
+  if (v.fee) {
+    doc.moveDown(0.5);
+    item(voucherFeeLabel(v), -v.fee, true);
+  }
   doc.moveDown();
   title(v.amount < 0 ? "Overførsler" : "Betalinger");
   for (const c of v.charges) {
@@ -119,7 +131,7 @@ export function pdf(v: Voucher) {
     for (const entry of c.allocations)
       item(`    ${getDonationEarmarkLabel(entry.earmark)}`, entry.amount);
   }
-  if (v.fee) item(feeLabel(v.amount), -v.fee, true);
+  if (v.fee) item(voucherFeeLabel(v), -v.fee, true);
   item(
     v.amount < 0 ? "Hævet fra bankkontoen" : "Indsat på bankkontoen",
     v.amount,

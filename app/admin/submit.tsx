@@ -187,11 +187,11 @@ export function PickFields({
       </div>
       <div className="row">
         <small>
-          {difference
-            ? `Difference på ${difference.toFixed(2)} kr. bæres af drift.`
-            : chosen.length
-              ? "Beløbet stemmer."
-              : ""}
+          {chosen.length > 0 && (difference === 0
+            ? "Beløbet stemmer."
+            : !inbound && difference < 0
+              ? `Overførslerne afstemmes til det fulde beløb. ${(-difference).toFixed(2)} kr. er modregnet i bankposteringen.`
+              : `Difference på ${difference.toFixed(2)} kr. bogføres separat.`)}
         </small>
         <Submit primary>Match {noun}</Submit>
       </div>

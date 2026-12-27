@@ -1,6 +1,6 @@
 \restrict dbmate
 
--- Dumped from database version 17.10
+-- Dumped from database version 17.12 (Debian 17.12-1.pgdg13+1)
 -- Dumped by pg_dump version 18.7
 
 SET statement_timeout = 0;
@@ -143,7 +143,8 @@ CREATE TYPE giveffektivt.transfer_recipient AS ENUM (
     'TaRL Africa',
     'Evidence Action',
     'Taimaka',
-    'Lafiya'
+    'Lafiya',
+    'Giv Effektivt'
 );
 
 
@@ -2216,9 +2217,10 @@ CREATE VIEW giveffektivt.pending_by_receipt AS
     (c.received_at IS NOT NULL) AS received,
     sum(a.amount) AS dkk_total,
     (count(*))::integer AS payments_total
-   FROM (giveffektivt.charged_donations_by_transfer_internal a
+   FROM ((giveffektivt.charge_earmark_allocations a
      JOIN giveffektivt.charge c ON ((c.id = a.charge_id)))
-  WHERE ((a.transfer_id IS NULL) AND (NOT COALESCE((a.donation_gateway_metadata ? 'quickpay_legacy'::text), false)))
+     JOIN giveffektivt.donation d ON ((d.id = a.donation_id)))
+  WHERE ((a.transfer_id IS NULL) AND ((c.received_at IS NOT NULL) OR (NOT COALESCE((d.gateway_metadata ? 'quickpay_legacy'::text), false))))
   GROUP BY a.earmark, (c.received_at IS NOT NULL);
 
 
@@ -2238,35 +2240,56 @@ CREATE VIEW giveffektivt.bank_budget AS
         ), unresolved AS (
          SELECT COALESCE(sum(bank_transaction.amount) FILTER (WHERE (bank_transaction.amount > (0)::numeric)), (0)::numeric) AS reserved,
             (count(*))::integer AS outstanding,
-            count(*) FILTER (WHERE (bank_transaction.kind = ANY (ARRAY['clearhaus'::text, 'mobilepay'::text]))) AS settlements
+            count(*) FILTER (WHERE (bank_transaction.kind = ANY (ARRAY['clearhaus'::text, 'mobilepay'::text, 'mobilepay_qr'::text]))) AS settlements
            FROM giveffektivt.bank_transaction
           WHERE ((bank_transaction.matched_at IS NULL) AND (bank_transaction.kind <> 'ignored'::text))
         ), pending AS (
-         SELECT COALESCE(sum(pending_by_receipt.dkk_total), (0)::numeric) AS earmarked
+         SELECT COALESCE(sum(pending_by_receipt.dkk_total) FILTER (WHERE (pending_by_receipt.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient]))), (0)::numeric) AS earmarked,
+            COALESCE(sum(pending_by_receipt.dkk_total) FILTER (WHERE (pending_by_receipt.earmark = 'drift'::giveffektivt.donation_recipient)), (0)::numeric) AS earmarked_ops,
+            COALESCE(sum(pending_by_receipt.dkk_total) FILTER (WHERE (pending_by_receipt.earmark = 'medlemskab'::giveffektivt.donation_recipient)), (0)::numeric) AS earmarked_membership
            FROM giveffektivt.pending_by_receipt
-          WHERE (pending_by_receipt.received AND (pending_by_receipt.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient])))
+          WHERE pending_by_receipt.received
         ), unsent AS (
          SELECT COALESCE(sum(ct.amount), (0)::numeric) AS unsent
            FROM (giveffektivt.charge_transfer ct
              JOIN giveffektivt.transfer t ON ((t.id = ct.transfer_id)))
-          WHERE ((t.bank_transaction_id IS NULL) AND (t.created_at <= now()) AND (ct.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient])))
+          WHERE ((t.bank_transaction_id IS NULL) AND (t.created_at <= now()))
+        ), budget AS (
+         SELECT l.booked,
+            l.balance,
+            l.imported_at,
+            u.reserved,
+            u.outstanding,
+            u.settlements,
+            p.earmarked,
+            p.earmarked_ops,
+            p.earmarked_membership,
+            s.unsent,
+                CASE
+                    WHEN (u.settlements = 0) THEN (((l.balance - u.reserved) - p.earmarked) - s.unsent)
+                    ELSE NULL::numeric
+                END AS available
+           FROM (((latest l
+             CROSS JOIN unresolved u)
+             CROSS JOIN pending p)
+             CROSS JOIN unsent s)
         )
- SELECT l.booked,
-    l.balance,
-    l.imported_at,
-    u.reserved,
-    u.outstanding,
-    u.settlements,
-    p.earmarked,
-    s.unsent,
+ SELECT booked,
+    balance,
+    imported_at,
+    reserved,
+    outstanding,
+    settlements,
+    earmarked,
+    earmarked_ops,
+    earmarked_membership,
+    unsent,
+    available,
         CASE
-            WHEN (u.settlements = 0) THEN (((l.balance - u.reserved) - p.earmarked) - s.unsent)
+            WHEN (available IS NOT NULL) THEN LEAST(((available - earmarked_ops) - earmarked_membership), (0)::numeric)
             ELSE NULL::numeric
-        END AS available
-   FROM (((latest l
-     CROSS JOIN unresolved u)
-     CROSS JOIN pending p)
-     CROSS JOIN unsent s);
+        END AS fee_shortfall
+   FROM budget;
 
 
 --
@@ -2309,7 +2332,7 @@ CREATE VIEW giveffektivt.bank_earmark_check AS
             sum(actual.amount) AS amount
            FROM actual
           GROUP BY actual.earmark) a USING (earmark))
-  WHERE ((earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient])) AND (COALESCE(e.amount, (0)::numeric) <> COALESCE(a.amount, (0)::numeric)));
+  WHERE (COALESCE(e.amount, (0)::numeric) <> COALESCE(a.amount, (0)::numeric));
 
 
 --
@@ -3494,12 +3517,14 @@ CREATE VIEW giveffektivt.gwwc_money_moved AS
 --
 
 CREATE VIEW giveffektivt.transfer_pending AS
- SELECT charged_at,
-    amount,
-    earmark
-   FROM giveffektivt.charged_donations_by_transfer_internal cdt
-  WHERE ((transfer_id IS NULL) AND (NOT COALESCE((donation_gateway_metadata ? 'quickpay_legacy'::text), false)))
-  ORDER BY charged_at;
+ SELECT c.created_at AS charged_at,
+    a.amount,
+    a.earmark
+   FROM ((giveffektivt.charge_earmark_allocations a
+     JOIN giveffektivt.charge c ON ((c.id = a.charge_id)))
+     JOIN giveffektivt.donation d ON ((d.id = a.donation_id)))
+  WHERE ((a.transfer_id IS NULL) AND ((c.received_at IS NOT NULL) OR (NOT COALESCE((d.gateway_metadata ? 'quickpay_legacy'::text), false))))
+  ORDER BY c.created_at;
 
 
 --
@@ -3514,15 +3539,15 @@ CREATE VIEW giveffektivt.kpi AS
          SELECT max(bank_budget.available) AS dkk_total_ops
            FROM giveffektivt.bank_budget
         ), dkk_pending_transfer AS (
-         SELECT COALESCE(( SELECT bank_budget.earmarked
-                   FROM giveffektivt.bank_budget), (0)::numeric) AS dkk_pending_transfer,
+         SELECT COALESCE(( SELECT sum(pending_by_receipt.dkk_total) AS sum
+                   FROM giveffektivt.pending_by_receipt
+                  WHERE pending_by_receipt.received), (0)::numeric) AS dkk_pending_transfer,
             floor(EXTRACT(epoch FROM (now() - min(transfer_pending.charged_at)))) AS oldest_pending_donation_age
            FROM giveffektivt.transfer_pending
-          WHERE (transfer_pending.earmark <> 'drift'::giveffektivt.donation_recipient)
         ), dkk_pending_transfer_ops AS (
-         SELECT COALESCE(round(sum(transfer_pending.amount)), (0)::numeric) AS dkk_pending_transfer_ops
+         SELECT COALESCE(round(sum(transfer_pending.amount) FILTER (WHERE (transfer_pending.earmark = 'drift'::giveffektivt.donation_recipient))), (0)::numeric) AS dkk_pending_transfer_ops,
+            COALESCE(round(sum(transfer_pending.amount) FILTER (WHERE (transfer_pending.earmark = 'medlemskab'::giveffektivt.donation_recipient))), (0)::numeric) AS dkk_pending_transfer_membership
            FROM giveffektivt.transfer_pending
-          WHERE (transfer_pending.earmark = 'drift'::giveffektivt.donation_recipient)
         ), dkk_last_30_days AS (
          SELECT round(sum(charged_donations_internal.amount)) AS dkk_last_30_days
            FROM giveffektivt.charged_donations_internal
@@ -3606,6 +3631,7 @@ CREATE VIEW giveffektivt.kpi AS
     dkk_pending_transfer.dkk_pending_transfer,
     dkk_pending_transfer.oldest_pending_donation_age,
     dkk_pending_transfer_ops.dkk_pending_transfer_ops,
+    dkk_pending_transfer_ops.dkk_pending_transfer_membership,
     dkk_last_30_days.dkk_last_30_days,
     dkk_recurring_next_year.dkk_recurring_next_year,
     members_confirmed.members_confirmed,
@@ -3712,6 +3738,7 @@ CREATE VIEW giveffektivt.results_monthly_outputs AS
     transfer_overview.unit_impact,
     transfer_overview.recipient
    FROM giveffektivt.transfer_overview
+  WHERE (transfer_overview.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient]))
 UNION ALL
  SELECT round(sum(charged_donations_by_transfer_internal.amount)) AS total_dkk,
     charged_donations_by_transfer_internal.earmark,
@@ -4740,7 +4767,7 @@ CREATE VIEW giveffektivt.transferred_distribution AS
  SELECT t.recipient,
     round(sum(cdt.amount)) AS dkk_total,
     (count(DISTINCT cdt.charge_id))::numeric AS payments_total
-   FROM (giveffektivt.charged_donations_by_transfer_internal cdt
+   FROM (giveffektivt.charge_earmark_allocations cdt
      JOIN giveffektivt.transfer t ON ((cdt.transfer_id = t.id)))
   GROUP BY t.recipient
   ORDER BY (round(sum(cdt.amount))) DESC;
@@ -5258,12 +5285,13 @@ CREATE OR REPLACE VIEW giveffektivt.transfer_overview AS
     round(max(t.life_cost_external), 2) AS life_cost_external,
     round((max(t.life_cost_external) * max(t.exchange_rate)), 2) AS life_cost_dkk,
     round(((sum(cdt.amount) / max(t.exchange_rate)) / max(t.life_cost_external)), 1) AS life_impact,
-    max(cdt.charged_at) AS computed_at,
+    max(c.created_at) AS computed_at,
         CASE
             WHEN (t.created_at > now()) THEN 'Næste overførsel'::text
             ELSE to_char(t.created_at, 'yyyy-mm-dd'::text)
         END AS transferred_at
-   FROM (giveffektivt.charged_donations_by_transfer_internal cdt
+   FROM ((giveffektivt.charge_earmark_allocations cdt
+     JOIN giveffektivt.charge c ON ((c.id = cdt.charge_id)))
      JOIN giveffektivt.transfer t ON (((cdt.transfer_id = t.id) OR ((cdt.transfer_id IS NULL) AND (cdt.earmark = t.earmark) AND (cdt.earmark <> 'andet'::giveffektivt.donation_recipient) AND (t.created_at > now())))))
   GROUP BY t.id, t.earmark, t.recipient, t.created_at
   ORDER BY t.created_at, (sum(cdt.amount)) DESC;
@@ -5708,4 +5736,5 @@ INSERT INTO giveffektivt.schema_migrations (version) VALUES
     ('20261219203542'),
     ('20261226125342'),
     ('20261226175016'),
+    ('20261227160727'),
     ('99999999999999');

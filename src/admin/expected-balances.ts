@@ -2,6 +2,7 @@ import {
   getDonationEarmarkLabel,
   getDonationRecipientLabel,
 } from "src/donation/recipients";
+import { DonationRecipient } from "src/donation/types";
 import {
   getDonationCauseArea,
   mapFromNorwegianOrgId,
@@ -12,10 +13,15 @@ type Balance = { earmark: string; amount: number };
 const danish = new Intl.Collator("da-DK");
 
 export function groupExpectedBalances(balances: Balance[]) {
-  const grouped = Map.groupBy(balances, ({ earmark }) =>
-    getDonationCauseArea(earmark),
+  const otherEarmarks = [DonationRecipient.Drift, DonationRecipient.Medlemskab];
+  const otherRows = otherEarmarks.flatMap((earmark) =>
+    balances.filter((balance) => balance.earmark === earmark),
   );
-  return [...norwegianCauseAreas, undefined].flatMap((area) => {
+  const grouped = Map.groupBy(
+    balances.filter((balance) => !otherRows.includes(balance)),
+    ({ earmark }) => getDonationCauseArea(earmark),
+  );
+  const groups = [...norwegianCauseAreas, undefined].flatMap((area) => {
     const group = grouped.get(area);
     if (!group) return [];
     const heading = area?.isActive ? area.name : undefined;
@@ -33,4 +39,14 @@ export function groupExpectedBalances(balances: Balance[]) {
       );
     return [{ id: area?.id ?? "other", heading, rows }];
   });
+  if (otherRows.length)
+    groups.push({
+      id: "operations",
+      heading: undefined,
+      rows: otherRows.map((row) => ({
+        ...row,
+        label: getDonationEarmarkLabel(row.earmark),
+      })),
+    });
+  return groups;
 }

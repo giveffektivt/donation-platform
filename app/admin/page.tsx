@@ -6,8 +6,8 @@ import { payoutDelay } from "src/admin/import";
 import {
   kroner,
   danishDate,
-  feeLabel,
   time,
+  voucherFeeLabel,
 } from "src/admin/accounting";
 import { getDonationEarmarkLabel } from "src/donation/recipients";
 import { DonationRecipient } from "src/donation/types";
@@ -191,6 +191,12 @@ export default async function Admin({
                     <strong>{kroner(t.amount)}</strong>
                   </p>
                 ))}
+                {!!data.fee && (
+                  <strong className="line voucher-fee">
+                    {voucherFeeLabel(data)}
+                    <span>{kroner(-data.fee)}</span>
+                  </strong>
+                )}
               </section>
               <section>
                 <h2>{data.amount < 0 ? "Overførsler" : "Betalinger"}</h2>
@@ -218,8 +224,8 @@ export default async function Admin({
                   </div>
                 ))}
                 {!!data.fee && (
-                  <strong className="line">
-                    {feeLabel(data.amount)}
+                  <strong className="line voucher-fee">
+                    {voucherFeeLabel(data)}
                     <span>{kroner(-data.fee)}</span>
                   </strong>
                 )}
@@ -232,18 +238,9 @@ export default async function Admin({
             {tab === "oversigt" && (
               <div className="columns">
                 <section className="summary">
-                  <h2>Tilgængeligt til drift</h2>
+                  <h2>Kontostatus</h2>
                   {b ? (
                     <>
-                      <strong
-                        className={
-                          b.available == null ? "figure pending" : "figure"
-                        }
-                      >
-                        {b.available == null
-                          ? "Afventer afregning"
-                          : kroner(b.available)}
-                      </strong>
                       <p>
                         Kontoudtog til og med {danishDate(b.day)}
                         <br />
@@ -255,6 +252,31 @@ export default async function Admin({
                       <p className="line">
                         Reserveret til formål <span>{kroner(b.earmarked)}</span>
                       </p>
+                      <p className="line">
+                        Reserveret til drift{" "}
+                        <span>{kroner(b.earmarked_ops + b.earmarked_membership)}</span>
+                      </p>
+                      <p className="line">
+                        Mangler til gebyrdækning{" "}
+                        <span>
+                          {b.fee_shortfall == null
+                            ? "Afventer afregning"
+                            : kroner(b.fee_shortfall)}
+                        </span>
+                      </p>
+                      {b.fee_shortfall < 0 && (
+                        <small>
+                          {b.outstanding ? (
+                            "Afstem åbne posteringer, før du overfører penge til gebyrdækning."
+                          ) : (
+                            <>
+                              Overfør {kroner(-b.fee_shortfall)} fra driftskontoen
+                              for at dække gebyrerne, før de reserverede beløb
+                              overføres.
+                            </>
+                          )}
+                        </small>
+                      )}
                       {!!b.unsent && (
                         <p className="line">
                           Overførsler uden bankpostering{" "}
@@ -418,9 +440,12 @@ export default async function Admin({
                 <section>
                   <h2>Ikke relevant</h2>
                   <p>
-                    Brug en regel til fx renter, bankgebyrer og overførsler til
-                    og fra driftskontoen. Skriv teksten fra kontoudtoget, eller
-                    brug fx rente* for alle tekster, der begynder med «rente».
+                    Brug en regel til fx renter, bankgebyrer og indbetalinger
+                    fra driftskontoen til at dække gebyrer. Øremærkede
+                    udbetalinger til driftskontoen skal matches som overførsler,
+                    så fjern regler, der ignorerer dem. Skriv teksten fra
+                    kontoudtoget, eller brug fx rente* for alle tekster, der
+                    begynder med «rente».
                   </p>
                   <ActionForm className="row">
                     {fields("rule")}
@@ -429,7 +454,7 @@ export default async function Admin({
                       type="text"
                       name="description"
                       aria-label="Tekst"
-                      placeholder="Fx rente* eller til driftskonto*"
+                      placeholder="Fx rente* eller fra driftskonto*"
                     />
                     <Submit>
                       Tilføj ikke relevant-regel
