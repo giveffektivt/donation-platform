@@ -634,14 +634,18 @@ export default async function Admin({
                             />
                           )}
                           {t.amount < 0 && (t.transfers?.length ? (
-                            <ActionForm>
+                            <ActionForm className="bank-match">
                               {fields("match_transfer", t.id)}
                               <PickFields
                                 amount={-t.amount}
                                 groups={t.transfers.map((g) => ({
                                   value: g.ids.join(","),
                                   amount: g.amount,
-                                  text: `${danishDate(g.day)} · ${g.recipient} · ${getDonationEarmarkLabel(g.earmark)} · ${kroner(g.amount)}`,
+                                  text: g.recipient,
+                                  details: [
+                                    `Øremærkning: ${getDonationEarmarkLabel(g.earmark)}`,
+                                    `Oprettet ${danishDate(g.day)}`,
+                                  ],
                                 }))}
                               />
                             </ActionForm>

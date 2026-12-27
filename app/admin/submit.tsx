@@ -212,7 +212,7 @@ export function PickFields({
   inbound = false,
 }: {
   amount: number;
-  groups: { value: string; amount: number; text: string }[];
+  groups: { value: string; amount: number; text: string; details?: string[] }[];
   inbound?: boolean;
 }) {
   const [chosen, setChosen] = useState<string[]>([]);
@@ -224,38 +224,49 @@ export function PickFields({
   const noun = inbound ? "betalinger" : "overførsler";
   if (!groups.length)
     return <p>Ingen {noun} i perioden.{inbound && " Bed om teknisk hjælp."}</p>;
+  const options = groups.map((g) => (
+    <div key={g.value} className={inbound ? undefined : "bank-candidate"}>
+      <label>
+        <input
+          type="checkbox"
+          name="picked"
+          value={g.value}
+          checked={chosen.includes(g.value)}
+          onChange={(e) => {
+            const checked = e.target.checked;
+            setChosen((current) => checked ? [...current, g.value] : current.filter((v) => v !== g.value));
+          }}
+        />
+        {inbound ? <span>{g.text}</span> : (
+          <span>
+            <strong>{g.text}</strong> · {currency.format(g.amount)}
+            {g.details?.map((detail) => <small key={detail}>{detail}</small>)}
+          </span>
+        )}
+      </label>
+    </div>
+  ));
+  const note = difference === 0
+    ? "Beløbet stemmer."
+    : !inbound && difference < 0
+      ? `Overførslerne afstemmes til det fulde beløb. ${currency.format(-difference)} er modregnet i bankposteringen.`
+      : `Difference på ${currency.format(difference)} bogføres separat.`;
   return (
     <>
-      <div className="match-options">
-        <small>Mulige {noun}</small>
-        {groups.map((g) => (
-          <label key={g.value}>
-            <input
-              type="checkbox"
-              name="picked"
-              value={g.value}
-              checked={chosen.includes(g.value)}
-              onChange={(e) =>
-                setChosen(
-                  e.target.checked
-                    ? [...chosen, g.value]
-                    : chosen.filter((v) => v !== g.value),
-                )
-              }
-            />
-            <span>{g.text}</span>
-          </label>
-        ))}
-      </div>
-      <div className="row">
-        <small>
-          {chosen.length > 0 && (difference === 0
-            ? "Beløbet stemmer."
-            : !inbound && difference < 0
-              ? `Overførslerne afstemmes til det fulde beløb. ${(-difference).toFixed(2)} kr. er modregnet i bankposteringen.`
-              : `Difference på ${difference.toFixed(2)} kr. bogføres separat.`)}
-        </small>
-        <Submit primary>Match {noun}</Submit>
+      {inbound ? (
+        <div className="match-options">
+          <small>Mulige betalinger</small>
+          {options}
+        </div>
+      ) : (
+        <fieldset className="match-options">
+          <legend>Vælg den eller de overførsler, posteringen dækker. Er du i tvivl, så lad den stå åben.</legend>
+          {options}
+        </fieldset>
+      )}
+      <div className={inbound ? "row" : "reconciliation-actions transfer-match-summary"}>
+        {chosen.length > 0 && <small>{note}</small>}
+        <Submit primary={inbound}>{inbound ? "Match betalinger" : "Match valgte overførsler"}</Submit>
       </div>
     </>
   );

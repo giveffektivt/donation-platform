@@ -456,6 +456,10 @@ small {
 .bank-match {
   margin-top: 8px;
 }
+article form.bank-match {
+  padding-top: 0;
+  border-top: 0;
+}
 .bank-match fieldset {
   min-width: 0;
   margin: 0 0 12px;
@@ -480,7 +484,7 @@ small {
   min-width: 0;
   align-items: center;
 }
-.bank-candidate input[type="radio"] {
+.bank-candidate > label > input {
   margin-bottom: 0;
 }
 .bank-candidate small {
@@ -503,6 +507,13 @@ article .bank-match-form {
 .bank-match-form .reconciliation-actions {
   flex-direction: column;
   align-items: flex-end;
+}
+.transfer-match-summary {
+  align-items: center;
+  justify-content: flex-end;
+}
+.transfer-match-summary small {
+  margin-inline-end: auto;
 }
 .bank-ignore-form button {
   max-width: 100%;
