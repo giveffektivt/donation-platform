@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import type { MatchAction } from "./bank-suggestions";
 
 export class InputError extends Error {
   constructor(
@@ -223,9 +224,18 @@ export async function importStatement(
       "Kontoudtoget overlapper ikke tidligere posteringer. Eksportér en længere periode i netbanken.",
     );
   const matched = await reconcileOpen(db);
-  await db.query(`update donation d set cancelled=true where d.method='Bank transfer' and not d.cancelled and d.frequency='monthly'
+  await db.query(`with pending as materialized (
+      select b.amount,b.booked,coalesce(${bankCode("b.description")},r.bank_msg,h.monthly_code) as code
+      from bank_transaction b
+      left join bank_rule r on r.description=${bankText("b.description")} and r.bank_msg is not null
+      left join lateral bank_matched_text(${bankText("b.description")},b.booked,b.id) h
+        on ${bankCode("b.description")} is null and r.bank_msg is null
+      where b.kind='bank' and b.matched_at is null and b.amount>0
+    ) update donation d set cancelled=true where d.method='Bank transfer' and not d.cancelled and d.frequency='monthly'
     and coalesce((select max(c.created_at)::date from charge c where c.donation_id=d.id and c.status='charged'),d.created_at::date)
-    + interval '3 months' <= (select max(booked) from bank_transaction where ${statement})`);
+    + interval '3 months' <= (select max(booked) from bank_transaction where ${statement})
+    and not exists (select from pending p where p.code=d.gateway_metadata->>'bank_msg' and p.amount<>d.amount
+      and not bank_month_paid(d.id,p.booked))`);
   return { added, matched };
 }
 
@@ -252,12 +262,17 @@ export async function manualMatch(
   id: string,
   code: string,
   rule: string | null,
+  action: MatchAction | "auto" = "auto",
+  target: string | null = null,
 ) {
   await lock(db);
   const msg = code.trim().toLowerCase();
-  const result = await db.query("select match_bank_payment($1,$2) as matched", [
+  const result = await db.query("select match_bank_payment($1,$2,null,false,$3,$4,$5) as matched", [
     id,
     msg,
+    action,
+    target,
+    rule !== null,
   ]);
   if (!result.rows[0].matched) {
     const { rows } = await db.query(
@@ -269,7 +284,7 @@ export async function manualMatch(
         "Kunne ikke matche. Kontrollér koden, eller bed om teknisk hjælp.",
     );
   }
-  if (rule !== null) await remember(db, rule, msg);
+  if (rule !== null && action !== "start_monthly") await remember(db, rule, msg);
 }
 
 export async function matchTransfers(
@@ -330,7 +345,13 @@ export async function matchQrPayments(
   );
 }
 
-export async function ignore(db: PoolClient, id: string, rule: string | null) {
+export function canIgnoreMatchingText(text: string) {
+  const description = normalizeRule(text);
+  return description.length >= 2 && !description.includes("*") &&
+    !lostTexts.includes(description) && !/^d-[a-z0-9]{4}/.test(description);
+}
+
+export async function ignore(db: PoolClient, id: string) {
   await lock(db);
   const result = await db.query(
     "update bank_transaction set kind='ignored',matched_rule=null where id=$1 and kind='bank' and matched_at is null",
@@ -338,7 +359,21 @@ export async function ignore(db: PoolClient, id: string, rule: string | null) {
   );
   if (!result.rowCount)
     throw new InputError("Posteringen er allerede afstemt eller ignoreret.");
-  if (rule !== null) await remember(db, rule, null);
+}
+
+export async function ignoreMatchingText(db: PoolClient, id: string, pattern: string) {
+  await lock(db);
+  const rule = normalizeRule(pattern);
+  const { rows: [row] } = await db.query<{ description: string; matches: boolean }>(
+    `select description, ${matchesIgnoreRule("description", "$2::text")} as matches
+    from bank_transaction where id=$1 and kind='bank' and matched_at is null`,
+    [id, rule],
+  );
+  if (!row) throw new InputError("Posteringen er allerede afstemt eller ignoreret.");
+  if (!canIgnoreMatchingText(row.description))
+    throw new InputError("Teksten kan ikke gemmes som en regel for fremtidige posteringer.");
+  if (!row.matches) throw new InputError("Reglen skal matche teksten på denne postering.");
+  await remember(db, rule, null);
 }
 
 export async function restore(db: PoolClient, id: string) {

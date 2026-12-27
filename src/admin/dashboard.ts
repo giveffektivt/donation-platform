@@ -1,7 +1,6 @@
 import type { PoolClient } from "pg";
 import { voucher } from "./accounting";
 import {
-  bankCode,
   bankText,
   lostText,
   matchesIgnoreRule,
@@ -10,6 +9,7 @@ import {
   payoutDelay,
   qrDonor,
 } from "./import";
+import { bankSuggestions, bankSuggestionTargets, type BankSuggestion } from "./bank-suggestions";
 
 export const pageSize = 25;
 export type BankRule = {
@@ -25,14 +25,13 @@ type Transaction = {
   amount: number;
   balance: number;
   kind: string;
-  historical: boolean;
   matched_at: Date | null;
   sent_at: Date | null;
   problem: string | null;
   matched_rule: string | null;
-  description_count: number | null;
+  has_text_rule: boolean;
   total: string;
-  suggestions: Suggestion[] | null;
+  suggestions: BankSuggestion[] | null;
   transfers: TransferSuggestion[] | null;
   payouts: PayoutSuggestion[] | null;
   qr: QrSuggestion[] | null;
@@ -45,12 +44,6 @@ type QrSuggestion = {
 };
 type PayoutSuggestion = { key: string; kind: string; paid: string };
 type OpenPayout = { kind: string; paid: string; amount: number };
-type Suggestion = {
-  code: string;
-  name: string;
-  amount: number;
-  reasons: string[];
-};
 type TransferSuggestion = {
   ids: string[];
   day: string;
@@ -234,9 +227,7 @@ export async function dashboard(
       ? (
           await db.query<Transaction>(
             `with items as (
-    select b.*,booked::text as day,count(*) over () as total,
-      case when $1 and b.kind='bank' and not ${lostText("b")}
-        and ${bankCode("b.description")} is null then nullif(${bankText("b.description")},'') end as history_text
+    select b.*,booked::text as day,count(*) over () as total
     from bank_transaction b
     where (not $1 or (b.kind<>'ignored' and b.matched_at is null))
       and ($2='' or b.description ilike '%' || $2 || '%' or b.amount::text like '%' || $2 || '%' or booked::text=$2
@@ -244,63 +235,15 @@ export async function dashboard(
           and (c.short_id=lower($2) or d.gateway_metadata->>'bank_msg'=lower($2))))
     order by ${pending ? "booked,id" : "booked desc,id desc"} limit $3 offset $4
   ),
-  text_counts as (
-    select ${bankText("h.description")} as history_text,count(*)::int as description_count
-    from bank_transaction h where ${statement}
-      and ${bankText("h.description")} in (select history_text from items where history_text is not null)
-    group by 1
-  ),
-  bank_donations as materialized (
-    select distinct on (d.gateway_metadata->>'bank_msg') d.gateway_metadata->>'bank_msg' as code,
-      coalesce(p.name,p.email) as name,lower(trim(p.name)) as lname,d.amount,d.cancelled,d.frequency,
-      d.created_at::date as created,last.paid
-    from donation d join donor p on p.id=d.donor_id
-    left join (select donation_id,max(created_at)::date as paid from charge where status='charged'
-      and donation_id in (select id from donation where method='Bank transfer') group by donation_id) last on last.donation_id=d.id
-    where d.method='Bank transfer' and d.gateway_metadata ? 'bank_msg'
-    order by d.gateway_metadata->>'bank_msg',d.created_at desc
-  ),
-  nearby as materialized (
-    select d.gateway_metadata->>'bank_msg' as code,c.created_at::date as day,d.amount,d.frequency,
-      c.bank_transaction_id is null as unlinked
-    from charge c join donation d on d.id=c.donation_id
-    where c.status='charged' and d.method='Bank transfer' and d.gateway_metadata ? 'bank_msg'
-      and c.created_at>=(select min(booked) from items)-40 and c.created_at<(select max(booked) from items)+4
-  ),
+  bank_targets as materialized (${bankSuggestionTargets()}),
   open_transfers as materialized (
     select t.id,t.recipient::text,t.earmark::text,t.created_at::date as day,coalesce(sum(ct.amount),0) as amount
     from transfer t left join charge_transfer ct on ct.transfer_id=t.id
     where t.created_at<=now() and t.bank_transaction_id is null group by t.id
-  ) select i.*,h.description_count, case when $1 and i.kind='bank' and i.amount>0 then (
-    select jsonb_agg(s) from (
-      select code,name,amount,reasons from (
-        select *, array_remove(array[
-            case when existing is not null then 'betaling registreret '||to_char(existing,'DD.MM.YYYY') end,
-            case when named then 'navnet står i teksten' end,
-            case when near_code then 'koden ligner' end,
-            case when expected then 'månedlig betaling forventet' end,
-            case when awaiting then 'ny donation uden betaling' end,
-            case when amount=i.amount then 'samme beløb' end], null) as reasons,
-          6*(existing is not null)::int + 4*named::int + 4*near_code::int + 3*expected::int + 3*awaiting::int
-            + (amount=i.amount)::int as score
-        from (
-          select b.code,b.name,case when n.existing is not null then i.amount else b.amount end as amount,b.cancelled,n.existing,
-            coalesce(length(b.lname)>3 and position(b.lname in lower(i.description))>0,false) as named,
-            coalesce(token is not null and one_edit_apart(token,substring(b.code from 3)),false) as near_code,
-            coalesce(n.recent,false) as expected,
-            b.frequency='once' and b.paid is null and b.created between i.booked-30 and i.booked as awaiting
-          from bank_donations b
-          left join (
-            select code,max(day) filter (where unlinked and amount=i.amount and day between i.booked-3 and i.booked+3) as existing,
-              bool_or(frequency='monthly' and day between i.booked-40 and i.booked-20) as recent
-            from nearby group by code
-          ) n on n.code=b.code,
-            (select substring(lower(i.description) from '(?:^|[^a-z0-9])d[- ]?([a-z0-9]{3,5})(?:[^a-z0-9]|$)') as token) t
-        ) latest
-      ) choices where score>1 or (score=1 and not cancelled)
-      order by score desc,cancelled,abs(amount-i.amount),code limit 10
-    ) s
-  ) end as suggestions,
+  ) select i.*, $1 and i.kind='bank' and exists (
+    select from bank_rule r where r.description=${bankText("i.description")}
+  ) as has_text_rule,
+  case when $1 and i.kind='bank' and i.amount>0 then ${bankSuggestions("i")} end as suggestions,
   case when $1 and i.kind='bank' and i.amount<0 then (
     select jsonb_agg(g) from (
       select array[id] as ids,day::text,recipient,earmark,amount from open_transfers
@@ -323,7 +266,7 @@ export async function dashboard(
         and c.created_at::date between i.booked-30 and i.booked
       order by c.created_at desc,c.short_id limit 50
     ) q
-  ) end as qr from items i left join text_counts h using (history_text)
+  ) end as qr from items i
   order by ${pending ? "i.booked,i.id" : "i.booked desc,i.id desc"}`,
             [pending, query, pageSize, (page - 1) * pageSize],
           )

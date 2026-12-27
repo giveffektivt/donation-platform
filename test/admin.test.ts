@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, test, expect } from "vitest";
 import { dbClient } from "src/db/client";
-import { parseStatement, importStatement, manualMatch, ignore, restore, addRule, removeRule, matchTransfers, matchQrPayments } from "src/admin/import";
+import { parseStatement, importStatement, manualMatch, ignore, ignoreMatchingText, restore, addRule, removeRule, matchTransfers, matchQrPayments } from "src/admin/import";
 import { dashboard } from "src/admin/dashboard";
 import { groupExpectedBalances } from "src/admin/expected-balances";
 import { receive } from "src/admin/settlements";
@@ -104,66 +104,126 @@ test("Kontrol flags exact earmark mismatches once per donation, even without cha
   ]));
 });
 
-test("Afstem counts the same bank text across imported history, including matched rows and fees", async () => {
+test("Afstem uses previously matched text, not an unrelated same-amount transfer", async () => {
   const db = await client;
   const { id, code } = await register("once");
+  const { code: newerCode } = await register("once", 800);
   await db.query("insert into charge(donation_id,status,created_at) values ($1,'charged','2024-01-01')", [id]);
   await importStatement(db, csv([
     line(1, "JOHN   SMITH", 500),
-    line(2, "John Smith", 10, 510),
-    line(3, "John Smith", -10, 500),
-    line(4, "John Smith Jr", 20, 520),
-    line(5, "d-zzzz", 10, 530),
-    line(6, "Overførsel", 10, 540),
-    line(7, "GEBYR", -17, 523),
-    line(8, "Gebyr", -2, 521),
+    line(2, newerCode, 800, 1300),
+    line(3, "John Smith", 800, 2100),
+    line(4, "Unknown sender", 500, 2600),
+    line(5, "John Smith Jr", 20, 2620),
+    line(6, "d-zzzz", 10, 2630),
+    line(7, "Overførsel", 10, 2640),
+    line(8, "GEBYR", -17, 2623),
+    line(9, "Gebyr", -2, 2621),
   ]));
   const { rows: [old] } = await db.query("select id from bank_transaction where description='JOHN   SMITH'");
   await manualMatch(db, old.id, code, null);
   const { transactions } = await dashboard(db, "afstem", 1, "John Smith", "");
-  expect(transactions.map((t) => [t.description, t.description_count])).toEqual([
-    ["John Smith", 3],
-    ["John Smith", 3],
-    ["John Smith Jr", 1],
+  expect(transactions.map((t) => t.suggestions)).toEqual([
+    [expect.objectContaining({ code, email: "donor@example.org", reason: "samme tekst, andet beløb · sidst afstemt ca. 2 måneder tidligere", actions: ["once"] })],
+    null,
   ]);
   const all = await dashboard(db, "afstem", 1, "", "");
-  expect(all.transactions.filter((t) => ["d-zzzz", "Overførsel", "GEBYR", "Gebyr"].includes(t.description))
-    .map((t) => [t.description, t.description_count])).toEqual([
+  expect(all.transactions.filter((t) => ["Unknown sender", "d-zzzz", "Overførsel", "GEBYR", "Gebyr"].includes(t.description))
+    .map((t) => [t.description, t.suggestions])).toEqual([
+      ["Unknown sender", null],
       ["d-zzzz", null],
       ["Overførsel", null],
-      ["GEBYR", 2],
-      ["Gebyr", 2],
+      ["GEBYR", null],
+      ["Gebyr", null],
     ]);
+  const match = transactions[0].suggestions![0];
+  await manualMatch(db, transactions[0].id, match.code, null, "once", match.id);
+  expect((await db.query(`select d.frequency,d.gateway_metadata->>'bank_msg' as code
+    from charge c join donation d on d.id=c.donation_id where c.bank_transaction_id=$1`, [transactions[0].id])).rows).toEqual([
+    { frequency: "once", code },
+  ]);
 });
 
-test("SQL-seeded historical rows stay link-only across manual matching and overlapping imports", async () => {
+test("Two same-amount monthly-looking transfers can start a series from the original one-off", async () => {
+  const db = await client;
+  const { id, code } = await register("once");
+  const older = "20.12.2023;Fra Test Nielsen;20.12.2023;500,00;500,00";
+  const first = line(1, "Fra Test Nielsen", 500, 1000);
+  const next = line(2, "FRA  TEST NIELSEN", 500, 1500);
+  await importStatement(db, csv([older, first]));
+  const { transactions: [, january] } = await dashboard(db, "afstem", 1, "", "");
+  await manualMatch(db, january.id, code, null, "new", id);
+  const firstVoucher = await voucher(db, january.id);
+  expect(await importStatement(db, csv([first, next]))).toEqual({ added: 1, matched: 0 });
+  const { transactions: [, february] } = await dashboard(db, "afstem", 1, "", "");
+  expect(february.suggestions).toEqual([expect.objectContaining({ id, actions: ["start_monthly"], monthlyStart: "01.01.2024", reason: "samme tekst og beløb · sidst afstemt ca. en måned tidligere" })]);
+
+  await manualMatch(db, february.id, code, "FRA  TEST NIELSEN", "start_monthly", id);
+  expect((await db.query("select id,frequency,gateway_metadata->>'bank_msg' as code from donation")).rows).toEqual([
+    { id, frequency: "monthly", code },
+  ]);
+  expect(await voucher(db, january.id)).toEqual(firstVoucher);
+  expect(await importStatement(db, csv([next, line(3, "Fra Test Nielsen", 500, 2000)]))).toEqual({ added: 1, matched: 1 });
+  expect((await db.query("select donation_id,received_at::date::text as day from charge order by received_at")).rows).toEqual([
+    { donation_id: id, day: "2024-01-01" }, { donation_id: id, day: "2024-02-01" }, { donation_id: id, day: "2024-03-01" },
+  ]);
+  expect((await dashboard(db, "afstem", 1, "", "")).transactions.map((t) => t.day)).toEqual(["2023-12-20"]);
+});
+
+test("A one-off can start a monthly series even if earlier gifts use the same donor reference", async () => {
+  const db = await client;
+  const { id, code } = await register("once");
+  const first = line(1, "Fra Test Nielsen", 500);
+  const second = line(2, "Fra Test Nielsen", 600, 1100);
+  await importStatement(db, csv([first, second]));
+  const { transactions: [january, february] } = await dashboard(db, "afstem", 1, "", "");
+  await manualMatch(db, january.id, code, null, "new", id);
+  await manualMatch(db, february.id, code, null, "once", id);
+  await importStatement(db, csv([second, line(3, "Fra Test Nielsen", 600, 1700)]));
+  const { transactions: [march] } = await dashboard(db, "afstem", 1, "", "");
+  expect(march.suggestions).toEqual([expect.objectContaining({ code, actions: ["start_monthly"], monthlyStart: "01.02.2024" })]);
+  const match = march.suggestions![0];
+  expect(match.id).not.toBe(id);
+  await manualMatch(db, march.id, match.code, null, "start_monthly", match.id);
+  expect((await db.query("select from bank_rule")).rowCount).toBe(0);
+  expect((await db.query("select amount,frequency,gateway_metadata->>'bank_msg' as code from donation order by amount")).rows).toEqual([
+    { amount: 500, frequency: "once", code },
+    { amount: 600, frequency: "monthly", code },
+  ]);
+});
+
+test("Starting a monthly series rejects a stale suggestion after the donor registers another monthly donation", async () => {
+  const db = await client;
+  const { id, code } = await register("once");
+  const first = line(1, "Fra Test Nielsen", 500);
+  const next = line(2, "Fra Test Nielsen", 500, 1000);
+  await importStatement(db, csv([first, next]));
+  const { transactions: [january, february] } = await dashboard(db, "afstem", 1, "", "");
+  await manualMatch(db, january.id, code, null, "new", id);
+  expect((await dashboard(db, "afstem", 1, "", "")).transactions[0].suggestions?.[0].actions).toContain("start_monthly");
+  await register("monthly");
+  await expect(manualMatch(db, february.id, code, null, "start_monthly", id)).rejects.toThrow("kan ikke samles");
+  expect((await db.query("select frequency from donation where id=$1", [id])).rows).toEqual([{ frequency: "once" }]);
+  expect((await db.query("select from bank_rule")).rowCount).toBe(0);
+});
+
+test("A saved typo rule identifies a mismatched deposit without changing or cancelling its monthly donation", async () => {
   const db = await client;
   const { id, code } = await register();
-  await db.query("insert into bank_rule(description) values ('rente')");
-  await db.query(`insert into charge(donation_id,status,created_at) values ($1,'charged','2024-01-01'), ($1,'charged','2024-02-01')`, [id]);
-  const missing = line(3, code, 700);
-  const overlap = line(6, "rente", 10);
-  await db.query(`insert into bank_transaction
-    (booked,value_date,description,amount,balance,occurrence,kind,historical,matched_at) values
-    ('2024-01-01','2024-01-01',$1,500,500,1,'bank',true,now()),
-    ('2024-02-01','2024-02-01','FRA TEST',500,500,1,'bank',true,null),
-    ('2024-03-01','2024-03-01',$1,700,700,1,'bank',true,null),
-    ('2024-06-01','2024-06-01','rente',10,10,1,'ignored',true,null)`, [code]);
-  await db.query(`update charge set bank_transaction_id=(select id from bank_transaction where booked='2024-01-01'),
-    received_at='2024-01-01' where created_at::date='2024-01-01'`);
-  const { transactions } = await dashboard(db, "afstem", 1, "", "");
-  expect(transactions.map((t) => t.description)).toEqual(["FRA TEST", code]);
-  await manualMatch(db, transactions[0].id, code, null);
-  await expect(manualMatch(db, transactions[1].id, code, null)).rejects.toThrow("historiske posteringer kan kun knyttes til eksisterende betalinger");
-  expect((await db.query("select amount,cancelled from donation")).rows).toEqual([{ amount: 500, cancelled: false }]);
-  expect((await db.query("select received_at is not null as linked from charge")).rows).toEqual([{ linked: true }, { linked: true }]);
-  expect(await importStatement(db, csv([missing, overlap, line(7, code, 500)]))).toEqual({ added: 1, matched: 1 });
-  const after = await dashboard(db, "afstem", 1, "", "");
-  expect(after.transactions).toMatchObject([{ id: transactions[1].id, historical: true }]);
-  expect((await db.query("select * from charge")).rowCount).toBe(3);
+  const typo = code.slice(0, -1);
+  await importStatement(db, csv([line(1, code, 500), line(2, typo, 700, 1200)]));
+  await addRule(db, typo, code);
+  await importStatement(db, csv([line(2, typo, 700, 1200), line(6, "rente", 10, 1210)]));
+  expect((await db.query("select amount,cancelled from donation where id=$1", [id])).rows[0]).toEqual({ amount: 500, cancelled: false });
+  const { transactions: [row] } = await dashboard(db, "afstem", 1, typo, "");
+  expect(row.suggestions).toEqual([expect.objectContaining({ id, reason: "gemt regel", actions: ["change", "once"] })]);
+  await manualMatch(db, row.id, code, null, "change", id);
+  expect((await db.query("select cancelled,amount from donation order by cancelled")).rows).toEqual([
+    { cancelled: false, amount: 700 }, { cancelled: true, amount: 500 },
+  ]);
 });
 
-test("Overlapping statement links existing charges once, preserves identical payments and keeps unmatched history", async () => {
+test("Overlapping statements preserve identical deposits and saved rules do not create repeat one-offs", async () => {
   const db = await client;
   const { id, code } = await register("once");
   await db.query("insert into bank_rule(description) values ('til drift'),('o-*')");
@@ -172,7 +232,9 @@ test("Overlapping statement links existing charges once, preserves identical pay
     [line(1, code.toUpperCase(), 500), line(1, code, 500, 1500), line(2, '"FRA TEST NIELSEN; Ø"', 500), line(2, "o-amf-26-10", -500)],
     "latin1",
   );
-  expect(await importStatement(db, first)).toEqual({ added: 4, matched: 2 });
+  expect(await importStatement(db, first)).toEqual({ added: 4, matched: 1 });
+  const { transactions: [extra] } = await dashboard(db, "afstem", 1, "", "");
+  await manualMatch(db, extra.id, code, null, "once");
   expect(await importStatement(db, first)).toEqual({ added: 0, matched: 0 });
   expect((await db.query("select count(distinct donation_id)::int as donations,count(received_at)::int as charges from charge")).rows[0]).toEqual({
     donations: 2,
@@ -181,10 +243,12 @@ test("Overlapping statement links existing charges once, preserves identical pay
   await importStatement(db, csv([line(2, "o-amf-26-10", -500), line(3, "til drift", -100)]));
   const { transactions } = await dashboard(db, "afstem", 1, "", "");
   expect(transactions).toHaveLength(1);
-  expect(transactions[0].suggestions?.[0].code).toBe(code);
-  await manualMatch(db, transactions[0].id, code, "  FRA test   nielsen; ø ");
-  expect(await importStatement(db, csv([line(3, "til drift", -100), line(4, '"Fra Test Nielsen; Ø"', 501)]))).toEqual({ added: 1, matched: 1 });
-  expect((await db.query("select sum(amount) as total from donation join charge on donation.id=charge.donation_id")).rows[0].total).toBe(2001);
+  expect(transactions[0].suggestions).toEqual([
+    expect.objectContaining({ name: "Test Nielsen", reason: "navnet står i teksten", actions: ["once"] }),
+  ]);
+  await manualMatch(db, transactions[0].id, code, "  FRA test   nielsen; ø ", "once");
+  expect(await importStatement(db, csv([line(3, "til drift", -100), line(4, '"Fra Test Nielsen; Ø"', 501)]))).toEqual({ added: 1, matched: 0 });
+  expect((await db.query("select sum(amount) as total from donation join charge on donation.id=charge.donation_id")).rows[0].total).toBe(1500);
   await expect(importStatement(db, csv([line(6, code, 500)]))).rejects.toThrow("overlapper");
 });
 
@@ -197,21 +261,34 @@ test("A missed reference can be resolved after the next payment without replacin
   expect((await db.query("select * from charge where donation_id=$1 and received_at is not null", [id])).rowCount).toBe(3);
 });
 
-test("Inactive mandates are replaced even at the same amount, with only the latest mandate active", async () => {
+test("Extras can share a bank code without replacing the monthly donation or keeping it active", async () => {
   const db = await client;
-  const { code } = await register();
-  await importStatement(db, csv([line(1, code, 500), line(2, code, 500), line(6, code, 500), line(7, code, 501)]));
-  expect((await db.query("select cancelled,amount from donation order by cancelled,amount")).rows).toEqual([
-    { cancelled: false, amount: 501 },
-    { cancelled: true, amount: 500 },
-    { cancelled: true, amount: 500 },
+  const { code, id } = await register();
+  const extraLine = line(1, code, 500, 1000);
+  await importStatement(db, csv([line(1, code, 500), extraLine]));
+  const { transactions: [extra] } = await dashboard(db, "afstem", 1, "", "");
+  expect(extra).toMatchObject({ problem: null, suggestions: [expect.objectContaining({
+    actions: ["once"], reason: "bankkoden matcher · måneden er allerede betalt",
+  })] });
+  await manualMatch(db, extra.id, code, null, "once", id);
+  expect(await importStatement(db, csv([extraLine, line(2, code, 500, 1500)]))).toEqual({ added: 1, matched: 1 });
+  expect((await db.query("select donation_id from charge where received_at::date='2024-02-01'")).rows).toEqual([{ donation_id: id }]);
+  await importStatement(db, csv([line(2, code, 500, 1500), line(5, "rente", 10, 1510)]));
+  await importStatement(db, csv([line(5, "rente", 10, 1510), line(6, code, 501, 2011)]));
+  const { transactions: [lapsed] } = await dashboard(db, "afstem", 1, code, "");
+  expect(lapsed).toMatchObject({ problem: null, suggestions: [expect.objectContaining({
+    actions: ["once"], reason: "bankkoden matcher en tidligere donation · sidst afstemt ca. 4 måneder tidligere",
+  })] });
+  await manualMatch(db, lapsed.id, code, null, "once", lapsed.suggestions![0].id);
+  expect((await voucher(db, lapsed.id)).charges[0].allocations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ earmark: "andet", amount: 250.5 }),
+    expect.objectContaining({ earmark: "drift", amount: 250.5 }),
+  ]));
+  expect((await db.query("select frequency,cancelled,gateway_metadata->>'bank_msg'=$1 as monthly_code from donation order by frequency", [code])).rows).toEqual([
+    { frequency: "once", cancelled: false, monthly_code: true },
+    { frequency: "once", cancelled: false, monthly_code: true },
+    { frequency: "monthly", cancelled: true, monthly_code: true },
   ]);
-  expect((await db.query("select amount from earmark where donation_id=(select id from donation where not cancelled)")).rows).toEqual([
-    { amount: 250.5 },
-    { amount: 250.5 },
-  ]);
-  await importStatement(db, csv([line(7, code, 501), line(10, "rente", 10)]));
-  expect((await db.query("select * from donation where not cancelled")).rowCount).toBe(0);
 });
 
 test.each([700, 300])(
@@ -219,14 +296,22 @@ test.each([700, 300])(
   async (temporary) => {
     const db = await client;
     const { code } = await register();
-    await importStatement(db, csv([500, 500, temporary, 500, 500, 750, 750].map((n, i) => line(i + 1, code, n))));
+    const rows = [500, 500, temporary, 500, 500, 750, 750].map((n, i) => line(i + 1, code, n));
+    await importStatement(db, csv(rows.slice(0, 6)));
+    const { transactions: [extra, change] } = await dashboard(db, "afstem", 1, "", "");
+    expect(change).toMatchObject({ problem: null, suggestions: [expect.objectContaining({
+      actions: ["change", "once"], reason: "bankkoden matcher, men beløbet afviger · sidst afstemt ca. en måned tidligere",
+    })] });
+    await manualMatch(db, extra.id, code, null, "once");
+    await manualMatch(db, change.id, code, null, "change");
+    await importStatement(db, csv(rows.slice(5)));
     for (const period of ["daily", "monthly"]) {
       const { rows } = await db.query(
         `select date,value_added_monthly,value_added_once,value_lost,dkk_total as amount from time_distribution_${period} where date<='2024-07-01' order by date`,
       );
       expect(rows.map((r) => r.value_added_monthly)).toEqual([9000, 0, 0, 0, 0, 4500, 0]);
       expect(rows.map((r) => r.value_lost)).toEqual([0, 0, 0, 0, 0, 0, 0]);
-      expect(rows[2].value_added_once).toBe(Math.max(0, temporary - 500));
+      expect(rows[2].value_added_once).toBe(temporary);
       expect(rows[2].amount).toBe(temporary);
     }
   },
@@ -269,22 +354,23 @@ test("The first statement must start at the account's first posting, and charges
   expect((await db.query("select available from bank_budget")).rows[0].available).toBe(501 - 1 - 500);
 });
 
-test("An ignore rule applies to later statements, and an ignored row can be reopened", async () => {
+test("Ignoring one row leaves later rows open, while an edited ignore pattern must match the row and applies to future statements", async () => {
   const db = await client;
-  await importStatement(db, csv([line(1, "Til GiveWell", -100), line(2, "rente", 1, -99)]));
-  const { transactions } = await dashboard(db, "afstem", 1, "", "");
-  await ignore(db, transactions.find((t) => t.description === "Til GiveWell")!.id, "Til GiveWell");
-  await importStatement(db, csv([line(2, "rente", 1, -99), line(3, "Til GiveWell", -100, -199)]));
-  const after = await dashboard(db, "afstem", 1, "", "");
-  expect(after.transactions.map((t) => t.description)).toEqual(["rente"]);
-  await addRule(db, "til *", null);
-  expect((await dashboard(db, "regler", 1, "", "")).rules).toEqual([
-    { description: "til *", bank_msg: null, use_count: 2, last_booked: "2024-03-01" },
-    { description: "til givewell", bank_msg: null, use_count: 2, last_booked: "2024-03-01" },
-  ]);
-  await restore(db, transactions[0].id);
-  expect((await dashboard(db, "afstem", 1, "", "")).transactions).toHaveLength(2);
-  expect((await dashboard(db, "regler", 1, "", "")).rules.map((r) => r.use_count)).toEqual([1, 1]);
+  const first = line(1, "Til GiveWell", -100);
+  const second = line(2, "Til GiveWell", -100, -200);
+  await importStatement(db, csv([first]));
+  const { transactions: [original] } = await dashboard(db, "afstem", 1, "", "");
+  await ignore(db, original.id);
+  await importStatement(db, csv([first, second]));
+  const { transactions: [repeat] } = await dashboard(db, "afstem", 1, "", "");
+  expect(repeat.day).toBe("2024-02-01");
+  await expect(ignoreMatchingText(db, repeat.id, "Til AMF*")).rejects.toThrow("skal matche teksten");
+  await ignoreMatchingText(db, repeat.id, "Til GiveWell*");
+  await importStatement(db, csv([second, line(3, "TIL  GIVEWELL UK", -100, -300), line(4, "Til GiveDirectly", -100, -400)]));
+  expect((await dashboard(db, "afstem", 1, "", "")).transactions.map((t) => t.description)).toEqual(["Til GiveDirectly"]);
+  expect(await removeRule(db, "til givewell*")).toBe(2);
+  await restore(db, original.id);
+  expect((await dashboard(db, "afstem", 1, "", "")).transactions).toHaveLength(4);
 });
 
 test("A wildcard ignore rule applies to open rows right away and treats only * as a wildcard", async () => {
@@ -305,7 +391,7 @@ test("Internal transfers change the amount available for operations without matc
     (await db.query("select available from bank_budget")).rows[0].available;
   const ignoreOn = async (date: string) => {
     const { rows: [row] } = await db.query("select id from bank_transaction where booked=$1", [date]);
-    await ignore(db, row.id, null);
+    await ignore(db, row.id);
   };
 
   await importStatement(db, csv([opening]));
@@ -338,7 +424,7 @@ test.each(["split", "net"])("Operations transfers clear the full earmarks with a
   ]));
   const rowId = async (text: string) =>
     (await db.query("select id from bank_transaction where description=$1", [text])).rows[0].id;
-  await ignore(db, await rowId("Gebyrer"), null);
+  await ignore(db, await rowId("Gebyrer"));
   const { budget, expected } = await dashboard(db, "oversigt", 1, "", "");
   expect(budget).toMatchObject({ available: 230000, earmarked: 0, earmarked_ops: 200000, earmarked_membership: 50000, fee_shortfall: -20000 });
   expect(expected).toHaveLength(2);
@@ -364,7 +450,7 @@ test.each(["split", "net"])("Operations transfers clear the full earmarks with a
       line(3, "Fra driftskonto", 20000, 250000),
       line(3, "Til driftskonto", -250000, 0),
     ]))).toEqual({ added: 2, matched: 1 });
-    await ignore(db, await rowId("Fra driftskonto"), null);
+    await ignore(db, await rowId("Fra driftskonto"));
   } else {
     expect(await importStatement(db, csv([fee, line(3, "Til driftskonto", -230000, 0)]))).toEqual({ added: 1, matched: 0 });
     const { transactions: [outgoing] } = await dashboard(db, "afstem", 1, "", "");
@@ -386,7 +472,7 @@ test("The overview and KPI include received, unallocated legacy Quickpay payment
   const { id, code } = await register("once");
   await importStatement(db, csv([line(1, code, 500), line(2, "Gebyrer", -20, 480)]));
   const { rows: [fee] } = await db.query("select id from bank_transaction where description='Gebyrer'");
-  await ignore(db, fee.id, null);
+  await ignore(db, fee.id);
   await db.query("update donation set gateway_metadata=gateway_metadata || '{\"quickpay_legacy\":true}'::jsonb where id=$1", [id]);
   await db.query("insert into charge(donation_id,status,created_at) values ($1,'charged','2024-01-02')", [id]);
   const { rows: [transfer] } = await db.query(`insert into transfer(recipient,earmark,created_at)
@@ -431,7 +517,7 @@ test("Outgoing rows are matched to transfers, and only transfers that left the a
   const { transactions, transfers } = await dashboard(db, "afstem", 1, "", "");
   expect(transactions.map((t) => t.description)).toEqual(["ukendt", "Til driftskonto"]);
   expect(transfers).toMatchObject([{ day: "2024-04-01", recipient: "Evidence Action", earmark: "andet", amount: 100 }]);
-  await ignore(db, transactions[1].id, null);
+  await ignore(db, transactions[1].id);
   expect((await db.query("select available,earmarked,unsent,reserved from bank_budget")).rows[0]).toEqual({ available: 200, earmarked: 50, unsent: 100, reserved: 200 });
   expect((await db.query("select dkk_total_ops from kpi")).rows[0].dkk_total_ops).toBe(200);
   const {
@@ -550,7 +636,9 @@ test("A changed bank text updates an open row instead of duplicating it, and nev
   await db.query("insert into bank_rule(description) values ('john *')");
   await importStatement(db, csv([`01.01.2024;Betaling;01.01.2024;500,00;500,00`, `02.01.2024;John Smith;02.01.2024;200,00;700,00`]));
   const edited = csv([`01.01.2024;${code};01.01.2024;500,00;500,00`, `02.01.2024;${code};02.01.2024;200,00;700,00`]);
-  expect(await importStatement(db, edited)).toEqual({ added: 0, matched: 2 });
+  expect(await importStatement(db, edited)).toEqual({ added: 0, matched: 1 });
+  const { transactions: [extra] } = await dashboard(db, "afstem", 1, code, "");
+  await manualMatch(db, extra.id, code, null, "once");
   expect(await importStatement(db, csv([`01.01.2024;Something else;01.01.2024;500,00;500,00`]))).toEqual({ added: 0, matched: 0 });
   expect((await db.query("select description,matched_at is not null as matched from bank_transaction order by booked")).rows).toEqual([
     { description: code, matched: true },
@@ -599,7 +687,7 @@ test("Removing a rule reopens rows it ignored, and rule-based matches are marked
     line(1, "Fra John Smith", 500),
     line(2, "Til AMF", -100, 400),
     line(3, "Til Malaria Consortium", -100, 300),
-    line(4, code, 500, 800),
+    line(3, code, 500, 800),
     line(5, "Z-postering", -100, 700),
   ]));
   const history = await dashboard(db, "historik", 1, "", "");
@@ -623,28 +711,30 @@ test("Removing a rule reopens rows it ignored, and rule-based matches are marked
   expect((await dashboard(db, "afstem", 1, "", "")).transactions.map((t) => t.description)).toEqual(["Til Malaria Consortium"]);
 });
 
-test("An existing unlinked payment on the same day ranks above new donations with the same amount", async () => {
+test("A nearby exact-amount registration is suggested, but an already charged donation is not", async () => {
   const db = await client;
   const { code, id } = await register("once", 300);
   await db.query(`insert into charge(donation_id,status,created_at) values ($1,'charged','2022-11-02')`, [id]);
   await db.query("update donation set created_at='2022-10-01' where id=$1", [id]);
   const other = await register("once", 300);
-  await db.query("update donation set created_at='2022-10-20' where id=$1", [other.id]);
+  await db.query("update donation set created_at='2022-10-30' where id=$1", [other.id]);
   await importStatement(db, csv([`02.11.2022;Fra en donor;02.11.2022;300,00;300,00`]));
   const {
     transactions: [row],
   } = await dashboard(db, "afstem", 1, "", "");
-  expect(row.suggestions?.[0]).toEqual({ code, name: "Test Nielsen", amount: 300, reasons: ["betaling registreret 02.11.2022", "samme beløb"] });
+  expect(row.suggestions).toEqual([expect.objectContaining({ code: other.code, reason: "ligner en ny donation oprettet 30.10.2022", actions: ["new"] })]);
+  await manualMatch(db, row.id, other.code, null, "new", other.id);
+  expect((await voucher(db, row.id)).charges).toHaveLength(1);
 });
 
 test("Suggestions explain why a donation may fit an unknown deposit", async () => {
   const db = await client;
   const { code } = await register("monthly", 300);
-  await importStatement(db, csv([line(1, code, 300, 300), line(2, code.slice(0, 5).toUpperCase(), 300, 600), line(3, "Fra Test Nielsen", 300, 900)]));
+  await importStatement(db, csv([line(1, code, 300, 300), line(2, `DEMO ${code.slice(0, 5).toUpperCase()}`, 300, 600), line(3, "Fra Test Nielsen", 300, 900)]));
   const { transactions } = await dashboard(db, "afstem", 1, "", "");
-  expect(transactions.map((t) => t.suggestions?.[0])).toEqual([
-    { code, name: "Test Nielsen", amount: 300, reasons: ["koden ligner", "månedlig betaling forventet", "samme beløb"] },
-    { code, name: "Test Nielsen", amount: 300, reasons: ["navnet står i teksten", "samme beløb"] },
+  expect(transactions.map((t) => t.suggestions)).toEqual([
+    [expect.objectContaining({ code, reason: "koden ligner", actions: ["monthly", "once"] })],
+    [expect.objectContaining({ code, reason: "navnet står i teksten", actions: ["once"] })],
   ]);
 });
 

@@ -379,6 +379,11 @@ article form {
 article details form {
   border-top: 0;
 }
+.empty-transfers {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 15px;
+}
 .amount {
   margin-left: auto;
   text-align: right;
@@ -435,35 +440,100 @@ small {
   max-width: 100%;
   margin-top: 14px;
 }
-.suggestions {
+.match-options {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.match-options label {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 18px;
+  gap: 8px;
+  align-items: baseline;
+}
+.match-options label span {
+  overflow-wrap: anywhere;
+}
+.bank-match {
+  margin-top: 8px;
+}
+.bank-match fieldset {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+.bank-match legend {
+  margin-bottom: 10px;
+  padding: 0;
   color: var(--muted);
   font-size: 15px;
 }
-.suggestions label {
-  display: inline-flex;
+.bank-candidate {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  padding: 6px 18px 6px 12px;
+  gap: 8px 20px;
+  padding: 4px 0;
+}
+.match-options .bank-candidate > label {
+  flex: 1 1 18rem;
+  min-width: 0;
+  align-items: center;
+}
+.bank-candidate input[type="radio"] {
+  margin-bottom: 0;
+}
+.bank-candidate small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+}
+article .bank-match-form {
+  max-width: 100%;
+  margin: 0;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+}
+.reconciliation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.bank-match-form .reconciliation-actions {
+  flex-direction: column;
+  align-items: flex-end;
+}
+.bank-ignore-form button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  border-color: var(--line);
+}
+.ignore-dialog {
+  width: min(34rem, calc(100% - 32px));
+  padding: clamp(16px, 4vw, 28px);
   border: 1px solid var(--line);
-  border-radius: 48px;
+  border-radius: 12px;
+  background: var(--panel);
   color: var(--fg);
 }
-.suggestions label:hover {
-  border-color: var(--fg);
+.ignore-dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
 }
-.suggestions label:has(:checked) {
-  border-color: var(--fg);
-  background: var(--fg);
-  color: var(--bg);
+.ignore-dialog label {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 18px;
 }
-.suggestions label:has(:checked) input {
-  border-color: var(--bg);
-  background: var(--bg);
-  box-shadow: inset 0 0 0 3px var(--fg);
+.ignore-dialog input[type="text"] {
+  width: 100%;
+}
+.ignore-dialog .reconciliation-actions {
+  justify-content: flex-end;
+}
+.remember-match {
+  display: block;
+  margin-top: 10px;
 }
 [role="status"],
 [role="alert"] {

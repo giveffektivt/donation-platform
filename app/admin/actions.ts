@@ -7,6 +7,7 @@ import {
   InputError,
   addRule,
   ignore,
+  ignoreMatchingText,
   importStatement,
   manualMatch,
   matchQrPayments,
@@ -69,15 +70,26 @@ export async function perform(form: FormData): Promise<Result> {
         imported = true;
         break;
       }
-      case "match":
+      case "match": {
+        const action = field("match_action");
+        const target = field("target");
+        if (action !== "new" && action !== "monthly" && action !== "change" && action !== "once" && action !== "start_monthly")
+          throw new InputError("Vælg, hvordan betalingen skal registreres.");
+        if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(target))
+          throw new InputError("Vælg en donation igen.");
         await dbExecuteInTransaction((db) =>
-          manualMatch(db, id, field("code"), rule),
+          manualMatch(db, id, field("code"), rule, action, target),
         );
-        message = "Betalingen er matchet.";
+        message = "Betalingen er registreret.";
         break;
+      }
       case "ignore":
-        await dbExecuteInTransaction((db) => ignore(db, id, rule));
+        await dbExecuteInTransaction((db) => ignore(db, id));
         message = "Posteringen er markeret som ikke relevant.";
+        break;
+      case "ignore_matching_text":
+        await dbExecuteInTransaction((db) => ignoreMatchingText(db, id, field("rule")));
+        message = "Reglen er gemt. Posteringer, der matcher den, ignoreres.";
         break;
       case "restore":
         await dbExecuteInTransaction((db) => restore(db, id));

@@ -2,7 +2,7 @@ import { requireAdmin } from "src/admin/auth";
 import { dbExecuteInTransaction } from "src/db/client";
 import { dashboard, type BankRule } from "src/admin/dashboard";
 import { groupExpectedBalances } from "src/admin/expected-balances";
-import { payoutDelay } from "src/admin/import";
+import { canIgnoreMatchingText, payoutDelay } from "src/admin/import";
 import {
   kroner,
   danishDate,
@@ -14,9 +14,9 @@ import { DonationRecipient } from "src/donation/types";
 import { signOut } from "./actions";
 import {
   ActionForm,
+  IgnoreActions,
   MatchFields,
   PickFields,
-  RuleField,
   Submit,
 } from "./submit";
 import { Logo } from "./logo";
@@ -493,12 +493,6 @@ export default async function Admin({
                     </ActionForm>
                   )}
                 </div>
-                {pending && (
-                  <p>
-                    Kontrollér forslagene i netbanken. Er du i tvivl, så lad
-                    posteringen stå åben til teknisk hjælp.
-                  </p>
-                )}
                 {pending && !!transfers.length && (
                   <section id="overfoersler">
                     <h2>Overførsler uden bankpostering</h2>
@@ -546,17 +540,9 @@ export default async function Admin({
                         )}
                         <small>
                           {danishDate(t.day)} · #{t.id}
-                          {t.historical && " · Historisk"}
                           {!pending && t.sent_at && " · Sendt til Saldi"}
                         </small>
                         <h3>{t.description || "Uden tekst"}</h3>
-                        {t.description_count !== null && (
-                          <small className="guess">
-                            {t.description_count === 1
-                              ? "Kun denne postering med samme tekst i historikken"
-                              : `${t.description_count} posteringer med samme tekst i historikken`}
-                          </small>
-                        )}
                         {t.matched_rule && (
                           <small className="guess">
                             ≈ Automatisk via regel «{t.matched_rule}»
@@ -618,7 +604,9 @@ export default async function Admin({
                         </ActionForm>
                       ) : t.kind === "bank" ? (
                         <>
-                          {t.problem && <Problem text={t.problem} />}
+                          {t.problem && !/:(?: vælg i Afstem, hvordan betalingen skal registreres| der er ingen aktiv, ubetalt månedsdonation for måneden)\.$/.test(t.problem) && (
+                            <Problem text={t.problem} />
+                          )}
                           {!!t.qr?.length && (
                             <details>
                               <summary>Mulige MobilePay-QR-betalinger</summary>
@@ -637,41 +625,33 @@ export default async function Admin({
                             </details>
                           )}
                           {t.amount > 0 && (
-                            <ActionForm>
-                              {fields("match", t.id)}
-                              {t.historical && (
-                                <p>
-                                  Kun eksisterende betalinger kan matches.
-                                  Mangler betalingen, så bed om teknisk hjælp.
-                                </p>
-                              )}
-                              <MatchFields
-                                description={t.description}
-                                suggestions={(t.suggestions ?? []).map((s) => ({
-                                  code: s.code,
-                                  text: `${s.code} · ${s.name} · ${kroner(s.amount)} · ${s.reasons.join(", ")}`,
-                                }))}
-                              />
-                            </ActionForm>
+                            <MatchFields
+                              id={t.id}
+                              amount={t.amount}
+                              description={t.description}
+                              canRememberText={!t.has_text_rule && canIgnoreMatchingText(t.description)}
+                              suggestions={t.suggestions ?? []}
+                            />
                           )}
-                          {t.amount < 0 && (
+                          {t.amount < 0 && (t.transfers?.length ? (
                             <ActionForm>
                               {fields("match_transfer", t.id)}
                               <PickFields
                                 amount={-t.amount}
-                                groups={(t.transfers ?? []).map((g) => ({
+                                groups={t.transfers.map((g) => ({
                                   value: g.ids.join(","),
                                   amount: g.amount,
                                   text: `${danishDate(g.day)} · ${g.recipient} · ${getDonationEarmarkLabel(g.earmark)} · ${kroner(g.amount)}`,
                                 }))}
                               />
                             </ActionForm>
-                          )}
-                          <ActionForm className="row">
-                            {fields("ignore", t.id)}
-                            <RuleField description={t.description} wildcard />
-                            <Submit>Ikke relevant</Submit>
-                          </ActionForm>
+                          ) : <p className="empty-transfers">Ingen overførsler i perioden.</p>)}
+                          <IgnoreActions
+                            id={t.id}
+                            description={t.description}
+                            incoming={t.amount > 0}
+                            canRememberText={!t.has_text_rule && canIgnoreMatchingText(t.description)}
+                          />
                         </>
                       ) : (
                         <ActionForm className="row">
