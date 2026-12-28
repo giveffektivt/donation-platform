@@ -76,9 +76,11 @@ export function parseStatement(bytes: Uint8Array) {
   });
 }
 
-async function lock(db: PoolClient) {
+export async function lockBankReconciliation(db: PoolClient) {
   await db.query(`select pg_advisory_xact_lock(hashtext('bank_import'))`);
 }
+
+const lock = lockBankReconciliation;
 
 export const bankText = (column: string) =>
   `lower(regexp_replace(btrim(${column}),'\\s+',' ','g'))`;

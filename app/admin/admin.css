@@ -363,6 +363,69 @@ section {
 .rules-table :is(th, td):last-child {
   padding-right: 0;
 }
+.transfer-form select {
+  max-width: 100%;
+  min-width: 0;
+  padding: 8px 20px;
+  border: 1px solid var(--fg);
+  border-radius: 48px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+}
+.transfer-table {
+  margin: 20px 0 24px;
+  overflow-x: auto;
+}
+.transfer-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-table :is(th, td) {
+  padding: 4px 16px 4px 0;
+  text-align: left;
+  font-weight: 400;
+}
+.transfer-table thead th {
+  padding-bottom: 12px;
+  color: var(--muted);
+}
+.transfer-table th[scope="rowgroup"] {
+  padding: 16px 0 0;
+}
+.transfer-table .transfer-group-member {
+  padding-inline-start: 16px;
+}
+.transfer-table :is(th, td):nth-child(3) {
+  text-align: right;
+  white-space: nowrap;
+}
+.transfer-table :is(th, td):nth-child(4) {
+  padding-inline-end: 0;
+  text-align: right;
+}
+.transfer-recipient {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.transfer-button {
+  padding: 3px 12px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.transfer-button:disabled {
+  cursor: not-allowed;
+}
+.registered-transfer-list {
+  margin: 0 0 16px;
+  padding-inline-start: 16px;
+  list-style: none;
+  color: var(--muted);
+  font-size: 15px;
+}
 article {
   padding: 24px 0;
   border-top: 1px solid var(--fg);
@@ -464,7 +527,8 @@ small {
 .expected-group {
   margin-bottom: 20px;
 }
-.expected-group > h3 {
+.expected-group > h3,
+.transfer-table th h3 {
   margin: 0 0 8px;
   font-size: 18px;
   font-weight: 500;
@@ -572,26 +636,27 @@ article .bank-match-form {
   overflow-wrap: anywhere;
   border-color: var(--line);
 }
-.ignore-dialog {
+.admin-dialog {
   width: min(34rem, calc(100% - 32px));
   padding: clamp(16px, 4vw, 28px);
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--panel);
   color: var(--fg);
+  text-align: left;
 }
-.ignore-dialog::backdrop {
+.admin-dialog::backdrop {
   background: rgb(0 0 0 / 70%);
 }
-.ignore-dialog label {
+.admin-dialog label {
   display: grid;
   gap: 6px;
   margin-bottom: 18px;
 }
-.ignore-dialog input[type="text"] {
+.admin-dialog input[type="text"] {
   width: 100%;
 }
-.ignore-dialog .reconciliation-actions {
+.admin-dialog .reconciliation-actions {
   justify-content: flex-end;
 }
 .remember-match {

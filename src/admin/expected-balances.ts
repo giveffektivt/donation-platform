@@ -9,10 +9,9 @@ import {
   norwegianCauseAreas,
 } from "src/helpers/norway-shim";
 
-type Balance = { earmark: string; amount: number };
 const danish = new Intl.Collator("da-DK");
 
-export function groupExpectedBalances(balances: Balance[]) {
+export function groupExpectedBalances<T extends { earmark: string }>(balances: T[]) {
   const otherEarmarks = [DonationRecipient.Drift, DonationRecipient.Medlemskab];
   const otherRows = otherEarmarks.flatMap((earmark) =>
     balances.filter((balance) => balance.earmark === earmark),

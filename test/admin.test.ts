@@ -5,6 +5,7 @@ import { dashboard } from "src/admin/dashboard";
 import { groupExpectedBalances } from "src/admin/expected-balances";
 import { receive } from "src/admin/settlements";
 import { voucher, pdf } from "src/admin/accounting";
+import { changeTransferDestination, outgoingTransfers, previewOutgoingTransfer, registerOutgoingTransfer } from "src/admin/transfers";
 
 const client = dbClient();
 beforeEach(async () => {
@@ -488,6 +489,84 @@ test("The overview and KPI include received, unallocated legacy Quickpay payment
   expect((await db.query("select dkk_pending_transfer,dkk_pending_transfer_ops from kpi")).rows[0])
     .toEqual({ dkk_pending_transfer: 400, dkk_pending_transfer_ops: 150 });
   expect((await db.query("select 1 from pending_by_receipt where not received")).rowCount).toBe(0);
+});
+
+test("Registering a transfer reserves only the received remainder for its earmark and date until CSV reconciliation", async () => {
+  const db = await client;
+  const { id: donation } = await register();
+  const { rows: receipts } = await db.query(`insert into bank_transaction
+    (booked,value_date,description,amount,balance,occurrence,kind,matched_at) values
+    ('2024-01-01','2024-01-01','Donation',500,500,1,'bank',now()),
+    ('2024-01-02','2024-01-02','Donation',500,1000,1,'bank',now()) returning id`);
+  const { rows: charges } = await db.query(`insert into charge(donation_id,status,created_at,received_at,bank_transaction_id) values
+    ($1,'charged','2024-01-01','2024-01-01',$2),($1,'charged','2024-01-01','2024-01-02',$3),
+    ($1,'charged','2024-01-01',null,null) returning id`, [donation, receipts[0].id, receipts[1].id]);
+  await db.query(`with prior as (
+    insert into transfer(recipient,earmark,created_at) values ('TaRL Africa','andet','2023-12-01') returning id
+  ) insert into charge_transfer(charge_id,transfer_id,donation_id,earmark,amount)
+    select $1,id,$2,'andet',50 from prior`, [charges[0].id, donation]);
+  await db.query(`insert into transfer(recipient,earmark,created_at) values ('Evidence Action','andet','9999-12-31')`);
+
+  const { templates: [{ id, version, amount }] } = await outgoingTransfers(db);
+  expect(Number(amount)).toBe(450);
+  const firstDay = "2024-01-01";
+  const firstAmount = await previewOutgoingTransfer(db, id, version, firstDay);
+  expect(Number(firstAmount)).toBe(200);
+  await expect(registerOutgoingTransfer(db, id, version, firstDay, "250")).rejects.toThrow("Vis beløbet igen");
+  const firstTransfer = await registerOutgoingTransfer(db, id, version, firstDay, firstAmount);
+  await expect(registerOutgoingTransfer(db, id, version, firstDay, firstAmount)).rejects.toThrow("Vis beløbet igen");
+
+  const secondDay = "2024-01-02";
+  const secondAmount = await previewOutgoingTransfer(db, id, version, secondDay);
+  expect(Number(secondAmount)).toBe(250);
+  const secondTransfer = await registerOutgoingTransfer(db, id, version, secondDay, secondAmount);
+  expect((await outgoingTransfers(db)).awaiting).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: firstTransfer, day: firstDay, amount: 200, recipient_total: 450 }),
+    expect.objectContaining({ id: secondTransfer, day: secondDay, amount: 250, recipient_total: 450 }),
+  ]));
+  expect((await db.query(`select charge_id, earmark, amount from charge_transfer
+    where transfer_id = any($1::uuid[]) order by amount`, [[firstTransfer, secondTransfer]])).rows).toEqual([
+    { charge_id: charges[0].id, earmark: "andet", amount: 200 },
+    { charge_id: charges[1].id, earmark: "andet", amount: 250 },
+  ]);
+  expect(await importStatement(db, csv([
+    "02.01.2024;Donation;02.01.2024;500,00;1000,00",
+    "02.01.2024;Evidence Action;02.01.2024;-200,00;800,00",
+    "03.01.2024;Evidence Action;03.01.2024;-250,00;550,00",
+  ]))).toMatchObject({ matched: 2 });
+  expect((await outgoingTransfers(db)).awaiting.map((t) => t.recipient)).toEqual(["TaRL Africa"]);
+});
+
+test("Smart fordeling must use a non-smart destination and rejects a registration preview for the old recipient", async () => {
+  const db = await client;
+  const { rows: [donation] } = await db.query(`select id from register_donation(
+    p_amount=>400, p_frequency=>'once', p_gateway=>'Bank transfer', p_method=>'Bank transfer',
+    p_tax_deductible=>false, p_email=>'smart@example.org', p_name=>'Smart Test',
+    p_earmarks=>'[{"recipient":"smart-fordeling-global","amount":400}]')`);
+  await db.query(`with receipt as (
+    insert into bank_transaction (booked,value_date,description,amount,balance,occurrence,kind,matched_at)
+    values ('2024-01-01','2024-01-01','Donation',400,400,1,'bank',now()) returning id
+  ) insert into charge(donation_id,status,created_at,received_at,bank_transaction_id)
+    select $1,'charged','2024-01-01','2024-01-01',id from receipt`, [donation.id]);
+  await db.query(`insert into transfer(recipient,earmark,created_at,updated_at,unit,unit_cost_external,unit_cost_conversion,life_cost_external,exchange_rate) values
+    ('Against Malaria Foundation','smart-fordeling-global','9999-12-31','2024-01-01','Myggenet',2,1,100,5),
+    ('Evidence Action','smart-fordeling','9999-12-31','2024-01-01','Enheder',10,2,100,4),
+    ('New Incentives','spædbørnsvacciner','9999-12-31','2024-01-01','Vacciner',10,2,100,4),
+    ('Against Malaria Foundation','smart-fordeling-global','2023-12-01','2024-01-01','Myggenet',2,1,100,5)`);
+  const day = "2024-01-01";
+  const { templates: [otherSmart, smart, vaccines] } = await outgoingTransfers(db);
+  await expect(changeTransferDestination(db, vaccines.id, vaccines.version, smart.id)).rejects.toThrow("Fordelingen kunne ikke ændres");
+  await expect(changeTransferDestination(db, smart.id, smart.version, otherSmart.id)).rejects.toThrow("Fordelingen kunne ikke ændres");
+  await changeTransferDestination(db, smart.id, smart.version, vaccines.id);
+  await expect(registerOutgoingTransfer(db, smart.id, smart.version, day, smart.amount)).rejects.toThrow("modtageren kan have ændret sig");
+  const { templates: [, updated] } = await outgoingTransfers(db);
+  expect(updated.recipient).toBe("New Incentives");
+  const transfer = await registerOutgoingTransfer(db, updated.id, updated.version, day, updated.amount);
+  expect((await db.query(`select recipient, unit, unit_cost_external, unit_cost_conversion, life_cost_external, exchange_rate
+    from transfer where id=$1`, [transfer])).rows[0]).toEqual({
+    recipient: "New Incentives", unit: "Vacciner", unit_cost_external: 10, unit_cost_conversion: 2, life_cost_external: 100, exchange_rate: 4,
+  });
+  expect((await db.query("select recipient from transfer where created_at::date='2023-12-01'")).rows[0].recipient).toBe("Against Malaria Foundation");
 });
 
 test("Outgoing rows are matched to transfers, and only transfers that left the account release reserved money", async () => {

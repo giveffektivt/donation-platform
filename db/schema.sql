@@ -144,7 +144,9 @@ CREATE TYPE giveffektivt.transfer_recipient AS ENUM (
     'Evidence Action',
     'Taimaka',
     'Lafiya',
-    'Giv Effektivt'
+    'Giv Effektivt',
+    'Good Food Institute',
+    'The Humane League'
 );
 
 
@@ -5890,4 +5892,5 @@ INSERT INTO giveffektivt.schema_migrations (version) VALUES
     ('20261226125342'),
     ('20261226175016'),
     ('20261227160727'),
+    ('20261228144036'),
     ('99999999999999');

@@ -18,6 +18,7 @@ import {
 } from "src/admin/import";
 import { reconcileProviders } from "src/admin/settlements";
 import { sendVouchers } from "src/admin/accounting";
+import { changeTransferDestination, previewOutgoingTransfer, registerOutgoingTransfer } from "src/admin/transfers";
 
 export async function signOut() {
   await logout();
@@ -35,6 +36,17 @@ async function requireMatched(id: string) {
     throw new InputError(
       row?.problem?.split("\n")[0] ?? "Kunne ikke matche udbetalingen.",
     );
+}
+
+export async function previewTransfer(id: string, version: string, day: string) {
+  await requireAdmin();
+  try {
+    const amount = await dbExecuteInTransaction((db) => previewOutgoingTransfer(db, id, version, day));
+    return { amount };
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error;
+    return { error: error.message };
+  }
 }
 
 export type Result = { message?: string; error?: string };
@@ -138,6 +150,18 @@ export async function perform(form: FormData): Promise<Result> {
       case "match_qr":
         await dbExecuteInTransaction((db) => matchQrPayments(db, id, picked()));
         message = "Udbetalingen er matchet.";
+        break;
+      case "change_transfer_destination":
+        await dbExecuteInTransaction((db) =>
+          changeTransferDestination(db, id, field("version"), field("destination")),
+        );
+        message = "Fordelingen er gemt.";
+        break;
+      case "register_transfer":
+        await dbExecuteInTransaction((db) =>
+          registerOutgoingTransfer(db, id, field("version"), field("day"), field("amount")),
+        );
+        message = "Overførslen er registreret og afventer afstemning.";
         break;
       case "match_transfer":
         await dbExecuteInTransaction((db) => matchTransfers(db, id, picked()));

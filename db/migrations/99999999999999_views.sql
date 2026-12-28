@@ -319,6 +319,8 @@ from
 where
     c.status = 'charged';
 
+grant select on charge_earmark_allocations to writer;
+
 create view charged_donations_by_transfer_internal as
 select
     cd.donor_id,

@@ -20,12 +20,14 @@ import {
   Submit,
 } from "./submit";
 import { Logo } from "./logo";
+import { OutgoingTransfers } from "./outgoing-transfers";
 
 export const maxDuration = 3600;
 const tabs = {
   oversigt: "Oversigt",
   afstem: "Afstem",
   historik: "Posteringer",
+  overfoersler: "Overførsler",
   regler: "Regler",
 };
 
@@ -235,6 +237,7 @@ export default async function Admin({
         ) : (
           <>
             <h1>{tabs[tab]}</h1>
+            {tab === "overfoersler" && <OutgoingTransfers />}
             {tab === "oversigt" && (
               <div className="columns">
                 <div className="overview-account">

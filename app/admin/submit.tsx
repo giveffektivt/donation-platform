@@ -3,12 +3,13 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   useTransition,
 } from "react";
 import type { BankSuggestion, MatchAction } from "src/admin/bank-suggestions";
-import { perform } from "./actions";
+import { perform, previewTransfer } from "./actions";
 
 const Notify = createContext<(message: string) => void>(() => {});
 const Pending = createContext(false);
@@ -35,8 +36,12 @@ export function Notices({ children }: { children: React.ReactNode }) {
 export function ActionForm({
   children,
   onSuccess,
+  onError,
   ...props
-}: Omit<React.ComponentProps<"form">, "action" | "onSubmit"> & { onSuccess?: () => void }) {
+}: Omit<React.ComponentProps<"form">, "action" | "onSubmit"> & {
+  onSuccess?: () => void;
+  onError?: () => void;
+}) {
   const notify = useContext(Notify);
   const [error, setError] = useState<string>();
   const [pending, start] = useTransition();
@@ -53,6 +58,7 @@ export function ActionForm({
           start(async () => {
             const result = await perform(data);
             setError(result.error);
+            if (result.error) onError?.();
             if (result.message) {
               form.reset();
               notify(result.message);
@@ -183,7 +189,7 @@ export function IgnoreActions({
         </div>
       </ActionForm>
       {canRememberText && (
-        <dialog ref={dialog} className="ignore-dialog" aria-labelledby={titleId} onClose={() => setEditing(false)}>
+        <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} onClose={() => setEditing(false)}>
           <h3 id={titleId}>Ignorér denne og lignende posteringer</h3>
           <p>Reglen gælder åbne og fremtidige posteringer. Brug <code>*</code> for vilkårlig tekst.</p>
           {editing && (
@@ -203,6 +209,128 @@ export function IgnoreActions({
         </dialog>
       )}
     </>
+  );
+}
+
+export function TransferDestination({ id, version, earmark, recipient, choices }: {
+  id: string;
+  version: string;
+  earmark: string;
+  recipient: string;
+  choices: { id: string; label: string }[];
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (editing && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [editing]);
+
+  return (
+    <>
+      <button className="quiet transfer-button" type="button" aria-label={`Skift modtager for ${earmark}`} aria-haspopup="dialog" onClick={() => setEditing(true)}>
+        Skift
+      </button>
+      <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} onClose={() => setEditing(false)}>
+        <h3 id={titleId}>Skift modtager for {earmark}</h3>
+        <p>Nuværende modtager: {recipient}</p>
+        {editing && (
+          <ActionForm className="transfer-form" onSuccess={() => dialog.current?.close()}>
+            <input type="hidden" name="action" value="change_transfer_destination" />
+            <input type="hidden" name="id" value={id} />
+            <input type="hidden" name="version" value={version} />
+            <label>
+              Ny modtager
+              <select required name="destination" defaultValue="">
+                <option value="" disabled>Vælg modtager</option>
+                {choices.map((choice) => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+              </select>
+            </label>
+            <div className="reconciliation-actions">
+              <button type="button" onClick={() => dialog.current?.close()}>Annuller</button>
+              <Submit primary>Gem</Submit>
+            </div>
+          </ActionForm>
+        )}
+      </dialog>
+    </>
+  );
+}
+
+type Registration = {
+  id: string;
+  version: string;
+  today: string;
+  amount: string;
+};
+
+export function TransferRegistration({ earmark, recipient, ...registration }: Registration & {
+  earmark: string;
+  recipient: string;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (editing && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [editing]);
+
+  return (
+    <>
+      <button className="quiet transfer-button" type="button" aria-label={`Opret overførsel for ${earmark}`} aria-haspopup="dialog"
+        disabled={Number(registration.amount) <= 0} onClick={() => setEditing(true)}>
+        Opret overførsel
+      </button>
+      <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} onClose={() => setEditing(false)}>
+        <h3 id={titleId}>Opret overførsel</h3>
+        <p>{earmark} → {recipient}</p>
+        <p>Registreringen reserverer donationerne, men sender ikke penge. Afstem betalingen, når den fremgår af kontoudtoget.</p>
+        {editing && <TransferRegistrationForm {...registration} close={() => dialog.current?.close()} />}
+      </dialog>
+    </>
+  );
+}
+
+function TransferRegistrationForm({ id, version, today, amount, close }: Registration & { close: () => void }) {
+  const [day, setDay] = useState(today);
+  const [preview, setPreview] = useState<{ day: string; amount: string } | null>({ day: today, amount });
+  const [previewError, setPreviewError] = useState<{ day: string; message: string }>();
+  const [loading, start] = useTransition();
+  const confirmedAmount = preview?.day === day ? preview.amount : undefined;
+  return (
+    <ActionForm className="transfer-form" onSuccess={close} onError={() => setPreview(null)}>
+      <input type="hidden" name="action" value="register_transfer" />
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="version" value={version} />
+      <input type="hidden" name="amount" value={confirmedAmount ?? ""} />
+      <label>
+        Overførselsdato
+        <input required type="date" name="day" value={day} max={today} onChange={(e) => setDay(e.target.value)} />
+      </label>
+      {confirmedAmount !== undefined && (
+        <p>Beløb: <strong>{currency.format(Number(confirmedAmount))}</strong>
+          {Number(confirmedAmount) <= 0 && " · Ingen modtagne donationer til overførsel."}
+        </p>
+      )}
+      {previewError?.day === day && <p role="alert">{previewError.message}</p>}
+      <div className="reconciliation-actions">
+        <button type="button" onClick={close}>Annuller</button>
+        {confirmedAmount === undefined ? (
+          <button type="button" className="primary" disabled={loading || !day || day > today} onClick={() => {
+            setPreviewError(undefined);
+            start(async () => {
+              try {
+                const result = await previewTransfer(id, version, day);
+                if (result.amount !== undefined) setPreview({ day, amount: result.amount });
+                else setPreviewError({ day, message: result.error });
+              } catch {
+                setPreviewError({ day, message: "Beløbet kunne ikke hentes. Prøv igen." });
+              }
+            });
+          }}>{loading ? "Henter …" : "Vis beløb"}</button>
+        ) : Number(confirmedAmount) > 0 && <Submit primary>Opret overførsel</Submit>}
+      </div>
+    </ActionForm>
   );
 }
 
