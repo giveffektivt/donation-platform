@@ -59,6 +59,8 @@ change_donation,
 copy_donation,
 change_donor_tax_unit,
 register_gavebrev,
+gavebrev_promised_amount,
+gavebrev_tax_year_result,
 recreate_failed_recurring_donation,
 general_assembly_invitations cascade;
 
@@ -488,7 +490,7 @@ with
 select
     e.donor_id,
     e.year,
-    coalesce(c.income_verified, c.income_preliminary, c.income_inferred, 0) as income_inferred
+    coalesce(c.income_verified, c.income_preliminary, c.income_inferred) as income_inferred
 from
     eligible_years e
     left join gavebrev_checkin existing on existing.donor_id = e.donor_id
@@ -516,11 +518,12 @@ select
     on gavebrev_checkins_to_create to reader_sensitive;
 
 select
-    cron.schedule (
-        'create-gavebrev-checkins',
-        '0 4 * * *',
-        'insert into gavebrev_checkin(donor_id, year, income_inferred) select * from gavebrev_checkins_to_create on conflict (donor_id, year) do nothing'
-    );
+    cron.unschedule(jobid)
+from
+    cron.job
+where
+    jobname = 'create-gavebrev-checkins'
+    and database = current_database();
 
 --------------------------------------
 create view donations_to_email as
@@ -841,39 +844,32 @@ from
     left join gavebrev_checkin c on c.year = y
     and c.donor_id = g.donor_id;
 
+create function gavebrev_promised_amount (
+    p_type gavebrev_type,
+    p_rate_or_amount numeric,
+    p_minimum numeric,
+    p_upper_rate numeric,
+    p_tier_threshold numeric,
+    p_income numeric
+) returns numeric language sql immutable as $$
+    select case
+        when p_type = 'amount' and coalesce(p_minimum, 0) <= 0 then p_rate_or_amount
+        when p_income is null then null
+        when p_type = 'amount' then greatest(0, (p_income > 0 and p_income >= p_minimum)::int * p_rate_or_amount)
+        when p_upper_rate is null then greatest(0, p_income - coalesce(p_minimum, 0)) * p_rate_or_amount / 100
+        when p_tier_threshold is null or p_tier_threshold < coalesce(p_minimum, 0) then null
+        else greatest(0, least(p_income, p_tier_threshold) - coalesce(p_minimum, 0)) * p_rate_or_amount / 100
+            + greatest(0, p_income - p_tier_threshold) * p_upper_rate / 100
+    end
+$$;
+
 create view annual_tax_report_gavebrev_expected_totals as
 select
     c.tin,
     c.year,
     c.income,
     c.limit_normal_donation,
-    case
-        when bool_or(
-            g.percentage_above_threshold is not null
-            and (
-                c.percentage_tier_threshold is null
-                or c.percentage_tier_threshold < coalesce(g.minimal_income, 0)
-            )
-        ) then null
-        else round(
-            sum(
-                case
-                    when g.type = 'percentage'
-                    and g.percentage_above_threshold is null then greatest(0, c.income - coalesce(g.minimal_income, 0)) * g.amount / 100
-                    when g.type = 'percentage' then greatest(0, least(c.income, c.percentage_tier_threshold) - coalesce(g.minimal_income, 0)) * g.amount / 100 + greatest(0, c.income - c.percentage_tier_threshold) * g.percentage_above_threshold / 100
-                    when g.type = 'amount'
-                    and coalesce(g.minimal_income, 0) <= 0 then g.amount
-                    when g.type = 'amount' then greatest(
-                        0,
-                        cast(
-                            c.income > 0
-                            and c.income >= g.minimal_income as integer
-                        ) * g.amount
-                    )
-                end
-            )
-        )
-    end as expected_total
+    case when count(a.promised) = count(*) then round(sum(a.promised)) end as expected_total
 from
     annual_tax_report_gavebrev_checkins c
     inner join donor p on p.tin = c.tin
@@ -881,6 +877,9 @@ from
     and g.status = 'signed'
     and g.started_at < make_date(c.year::int + 1, 1, 1)
     and g.stopped_at > make_date(c.year::int, 1, 1)
+    cross join lateral (
+        select gavebrev_promised_amount(g.type, g.amount, g.minimal_income, g.percentage_above_threshold, c.percentage_tier_threshold, c.income) as promised
+    ) a
 group by
     c.tin,
     c.year,
@@ -955,6 +954,44 @@ order by
     i.tin,
     i.year;
 
+create function gavebrev_tax_year_result (
+    p_expected numeric,
+    p_actual numeric,
+    p_income numeric,
+    p_limit_normal numeric,
+    p_max_deduction numeric,
+    p_previous_balance numeric,
+    p_has_previous boolean
+) returns table (
+    can_be_reported_this_year numeric,
+    non_gavebrev_total numeric,
+    gavebrev_total numeric,
+    aconto_debt numeric
+) language sql immutable as $$
+    select
+        a.reportable,
+        c.non_gavebrev,
+        b.gavebrev,
+        case
+            when not p_has_previous then p_actual - p_expected - c.non_gavebrev
+            when b.gavebrev = 0 and p_previous_balance > 0 then 0
+            else a.available - p_expected - c.non_gavebrev + least(0, p_previous_balance)
+        end
+    from lateral (
+        select
+            case when p_has_previous then greatest(0, p_expected - least(0, p_previous_balance)) else p_expected end as reportable,
+            case when p_has_previous then p_actual + greatest(0, p_previous_balance) else p_actual end as available
+    ) a
+    cross join lateral (
+        select
+            round(least(p_income * 0.15, least(a.reportable, a.available))) as gavebrev,
+            least(a.reportable, a.available) as uncapped
+    ) b
+    cross join lateral (
+        select least(coalesce(least(p_max_deduction, p_limit_normal), 0), greatest(0, a.available - b.uncapped)) as non_gavebrev
+    ) c
+$$;
+
 create view annual_tax_report_gavebrev_results as
 with recursive
     data as (
@@ -965,30 +1002,20 @@ with recursive
                 select distinct
                     on (get.tin) get.tin,
                     get.year,
-                    a.can_be_reported_this_year,
+                    b.can_be_reported_this_year,
                     get.expected_total,
                     gap.actual_total,
-                    c.non_gavebrev_total,
+                    b.non_gavebrev_total,
                     b.gavebrev_total as result,
-                    gap.actual_total - get.expected_total - c.non_gavebrev_total as aconto_debt
+                    b.aconto_debt
                 from
                     annual_tax_report_gavebrev_expected_totals get
                     inner join annual_tax_report_gavebrev_all_payments gap on gap.tin = get.tin
                     and gap.year = get.year
                     left join max_tax_deduction m on m.year = get.year
-                    cross join lateral (
-                        select
-                            get.expected_total as can_be_reported_this_year
-                    ) a
-                    cross join lateral (
-                        select
-                            round(least(get.income * 0.15, least(a.can_be_reported_this_year, gap.actual_total))) as gavebrev_total,
-                            least(a.can_be_reported_this_year, gap.actual_total) as uncapped_gavebrev_total
+                    cross join lateral gavebrev_tax_year_result(
+                        get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, null, false
                     ) b
-                    cross join lateral (
-                        select
-                            least(coalesce(least(m.value, get.limit_normal_donation), 0), greatest(0, gap.actual_total - b.uncapped_gavebrev_total)) as non_gavebrev_total
-                    ) c
                 order by
                     get.tin,
                     get.year
@@ -997,16 +1024,12 @@ with recursive
         select
             get.tin,
             get.year,
-            a.can_be_reported_this_year,
+            b.can_be_reported_this_year,
             get.expected_total,
             gap.actual_total,
-            c.non_gavebrev_total,
+            b.non_gavebrev_total,
             b.gavebrev_total as result,
-            case
-                when b.gavebrev_total = 0
-                and data.aconto_debt > 0 then 0
-                else gap.actual_total + greatest(0, data.aconto_debt) - get.expected_total - c.non_gavebrev_total + least(0, data.aconto_debt)
-            end as aconto_debt
+            b.aconto_debt
         from
             annual_tax_report_gavebrev_expected_totals get
             inner join data on data.tin = get.tin
@@ -1014,22 +1037,9 @@ with recursive
             inner join annual_tax_report_gavebrev_all_payments gap on gap.tin = get.tin
             and gap.year = get.year
             left join max_tax_deduction m on m.year = get.year
-            cross join lateral (
-                select
-                    greatest(0, get.expected_total - least(0, data.aconto_debt)) as can_be_reported_this_year
-            ) a
-            cross join lateral (
-                select
-                    round(least(get.income * 0.15, least(a.can_be_reported_this_year, gap.actual_total + greatest(0, data.aconto_debt)))) as gavebrev_total,
-                    least(a.can_be_reported_this_year, gap.actual_total + greatest(0, data.aconto_debt)) as uncapped_gavebrev_total
+            cross join lateral gavebrev_tax_year_result(
+                get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, data.aconto_debt, true
             ) b
-            cross join lateral (
-                select
-                    least(
-                        coalesce(least(m.value, get.limit_normal_donation), 0),
-                        greatest(0, gap.actual_total + greatest(0, data.aconto_debt) - b.uncapped_gavebrev_total)
-                    ) as non_gavebrev_total
-            ) c
     )
 select
     *
@@ -2610,11 +2620,18 @@ with
                     email
             )
     ),
+    gavebrev_kpi_checkins as (
+        select donor_id, year, income_preliminary, income_verified, percentage_tier_threshold
+        from gavebrev_checkin
+        union all
+        select donor_id, year, null, null, null
+        from gavebrev_checkins_to_create
+    ),
     missing_gavebrev_income_proof as (
         select
             count(distinct c.donor_id)::numeric as missing_gavebrev_income_proof
         from
-            gavebrev_checkin c
+            gavebrev_kpi_checkins c
         where
             c.income_verified is null
             and current_date > make_date(c.year::int + 1, 3, 15)
@@ -2628,17 +2645,13 @@ with
                     and g.status = 'signed'
                     and g.started_at < make_date(c.year::int + 1, 1, 1)
                     and g.stopped_at > make_date(c.year::int, 1, 1)
-                    and (
-                        g.type = 'percentage'
-                        or coalesce(g.minimal_income, 0) > 0
-                    )
             )
     ),
     missing_gavebrev_preliminary_income as (
         select
             count(distinct c.donor_id)::numeric as missing_gavebrev_preliminary_income
         from
-            gavebrev_checkin c
+            gavebrev_kpi_checkins c
         where
             c.income_preliminary is null
             and c.income_verified is null
@@ -2668,17 +2681,13 @@ with
                     and g.status = 'signed'
                     and g.started_at < make_date(c.year::int + 1, 1, 1)
                     and g.stopped_at > make_date(c.year::int, 1, 1)
-                    and (
-                        g.type = 'percentage'
-                        or coalesce(g.minimal_income, 0) > 0
-                    )
             )
     ),
     missing_gavebrev_percentage_tier_threshold as (
         select
             count(distinct c.donor_id)::numeric as missing_gavebrev_percentage_tier_threshold
         from
-            gavebrev_checkin c
+            gavebrev_kpi_checkins c
         where
             c.percentage_tier_threshold is null
             and c.year = extract(

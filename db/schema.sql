@@ -763,6 +763,57 @@ $$;
 
 
 --
+-- Name: gavebrev_promised_amount(giveffektivt.gavebrev_type, numeric, numeric, numeric, numeric, numeric); Type: FUNCTION; Schema: giveffektivt; Owner: -
+--
+
+CREATE FUNCTION giveffektivt.gavebrev_promised_amount(p_type giveffektivt.gavebrev_type, p_rate_or_amount numeric, p_minimum numeric, p_upper_rate numeric, p_tier_threshold numeric, p_income numeric) RETURNS numeric
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    select case
+        when p_type = 'amount' and coalesce(p_minimum, 0) <= 0 then p_rate_or_amount
+        when p_income is null then null
+        when p_type = 'amount' then greatest(0, (p_income > 0 and p_income >= p_minimum)::int * p_rate_or_amount)
+        when p_upper_rate is null then greatest(0, p_income - coalesce(p_minimum, 0)) * p_rate_or_amount / 100
+        when p_tier_threshold is null or p_tier_threshold < coalesce(p_minimum, 0) then null
+        else greatest(0, least(p_income, p_tier_threshold) - coalesce(p_minimum, 0)) * p_rate_or_amount / 100
+            + greatest(0, p_income - p_tier_threshold) * p_upper_rate / 100
+    end
+$$;
+
+
+--
+-- Name: gavebrev_tax_year_result(numeric, numeric, numeric, numeric, numeric, numeric, boolean); Type: FUNCTION; Schema: giveffektivt; Owner: -
+--
+
+CREATE FUNCTION giveffektivt.gavebrev_tax_year_result(p_expected numeric, p_actual numeric, p_income numeric, p_limit_normal numeric, p_max_deduction numeric, p_previous_balance numeric, p_has_previous boolean) RETURNS TABLE(can_be_reported_this_year numeric, non_gavebrev_total numeric, gavebrev_total numeric, aconto_debt numeric)
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    select
+        a.reportable,
+        c.non_gavebrev,
+        b.gavebrev,
+        case
+            when not p_has_previous then p_actual - p_expected - c.non_gavebrev
+            when b.gavebrev = 0 and p_previous_balance > 0 then 0
+            else a.available - p_expected - c.non_gavebrev + least(0, p_previous_balance)
+        end
+    from lateral (
+        select
+            case when p_has_previous then greatest(0, p_expected - least(0, p_previous_balance)) else p_expected end as reportable,
+            case when p_has_previous then p_actual + greatest(0, p_previous_balance) else p_actual end as available
+    ) a
+    cross join lateral (
+        select
+            round(least(p_income * 0.15, least(a.reportable, a.available))) as gavebrev,
+            least(a.reportable, a.available) as uncapped
+    ) b
+    cross join lateral (
+        select least(coalesce(least(p_max_deduction, p_limit_normal), 0), greatest(0, a.available - b.uncapped)) as non_gavebrev
+    ) c
+$$;
+
+
+--
 -- Name: gen_random_string(integer, text); Type: FUNCTION; Schema: giveffektivt; Owner: -
 --
 
@@ -2036,19 +2087,13 @@ CREATE VIEW giveffektivt.annual_tax_report_gavebrev_expected_totals AS
     c.income,
     c.limit_normal_donation,
         CASE
-            WHEN bool_or(((g.percentage_above_threshold IS NOT NULL) AND ((c.percentage_tier_threshold IS NULL) OR (c.percentage_tier_threshold < COALESCE(g.minimal_income, (0)::numeric))))) THEN NULL::numeric
-            ELSE round(sum(
-            CASE
-                WHEN ((g.type = 'percentage'::giveffektivt.gavebrev_type) AND (g.percentage_above_threshold IS NULL)) THEN ((GREATEST((0)::numeric, (c.income - COALESCE(g.minimal_income, (0)::numeric))) * g.amount) / (100)::numeric)
-                WHEN (g.type = 'percentage'::giveffektivt.gavebrev_type) THEN (((GREATEST((0)::numeric, (LEAST(c.income, c.percentage_tier_threshold) - COALESCE(g.minimal_income, (0)::numeric))) * g.amount) / (100)::numeric) + ((GREATEST((0)::numeric, (c.income - c.percentage_tier_threshold)) * g.percentage_above_threshold) / (100)::numeric))
-                WHEN ((g.type = 'amount'::giveffektivt.gavebrev_type) AND (COALESCE(g.minimal_income, (0)::numeric) <= (0)::numeric)) THEN g.amount
-                WHEN (g.type = 'amount'::giveffektivt.gavebrev_type) THEN GREATEST((0)::numeric, (((((c.income > (0)::numeric) AND (c.income >= g.minimal_income)))::integer)::numeric * g.amount))
-                ELSE NULL::numeric
-            END))
+            WHEN (count(a.promised) = count(*)) THEN round(sum(a.promised))
+            ELSE NULL::numeric
         END AS expected_total
-   FROM ((giveffektivt.annual_tax_report_gavebrev_checkins c
+   FROM (((giveffektivt.annual_tax_report_gavebrev_checkins c
      JOIN giveffektivt.donor p ON ((p.tin = c.tin)))
      JOIN giveffektivt.gavebrev g ON (((g.donor_id = p.id) AND (g.status = 'signed'::giveffektivt.gavebrev_status) AND (g.started_at < make_date(((c.year)::integer + 1), 1, 1)) AND (g.stopped_at > make_date((c.year)::integer, 1, 1)))))
+     CROSS JOIN LATERAL ( SELECT giveffektivt.gavebrev_promised_amount(g.type, g.amount, g.minimal_income, g.percentage_above_threshold, c.percentage_tier_threshold, c.income) AS promised) a)
   GROUP BY c.tin, c.year, c.income, c.limit_normal_donation;
 
 
@@ -2080,40 +2125,31 @@ CREATE VIEW giveffektivt.annual_tax_report_gavebrev_results AS
             _a.aconto_debt
            FROM ( SELECT DISTINCT ON (get.tin) get.tin,
                     get.year,
-                    a.can_be_reported_this_year,
+                    b.can_be_reported_this_year,
                     get.expected_total,
                     gap.actual_total,
-                    c.non_gavebrev_total,
+                    b.non_gavebrev_total,
                     b.gavebrev_total AS result,
-                    ((gap.actual_total - get.expected_total) - c.non_gavebrev_total) AS aconto_debt
-                   FROM (((((giveffektivt.annual_tax_report_gavebrev_expected_totals get
+                    b.aconto_debt
+                   FROM (((giveffektivt.annual_tax_report_gavebrev_expected_totals get
                      JOIN giveffektivt.annual_tax_report_gavebrev_all_payments gap ON (((gap.tin = get.tin) AND (gap.year = get.year))))
                      LEFT JOIN giveffektivt.max_tax_deduction m ON ((m.year = get.year)))
-                     CROSS JOIN LATERAL ( SELECT get.expected_total AS can_be_reported_this_year) a)
-                     CROSS JOIN LATERAL ( SELECT round(LEAST((get.income * 0.15), LEAST(a.can_be_reported_this_year, gap.actual_total))) AS gavebrev_total,
-                            LEAST(a.can_be_reported_this_year, gap.actual_total) AS uncapped_gavebrev_total) b)
-                     CROSS JOIN LATERAL ( SELECT LEAST(COALESCE(LEAST(m.value, get.limit_normal_donation), (0)::numeric), GREATEST((0)::numeric, (gap.actual_total - b.uncapped_gavebrev_total))) AS non_gavebrev_total) c)
+                     CROSS JOIN LATERAL giveffektivt.gavebrev_tax_year_result(get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, NULL::numeric, false) b(can_be_reported_this_year, non_gavebrev_total, gavebrev_total, aconto_debt))
                   ORDER BY get.tin, get.year) _a
         UNION ALL
          SELECT get.tin,
             get.year,
-            a.can_be_reported_this_year,
+            b.can_be_reported_this_year,
             get.expected_total,
             gap.actual_total,
-            c.non_gavebrev_total,
+            b.non_gavebrev_total,
             b.gavebrev_total AS result,
-                CASE
-                    WHEN ((b.gavebrev_total = (0)::numeric) AND (data_1.aconto_debt > (0)::numeric)) THEN (0)::numeric
-                    ELSE ((((gap.actual_total + GREATEST((0)::numeric, data_1.aconto_debt)) - get.expected_total) - c.non_gavebrev_total) + LEAST((0)::numeric, data_1.aconto_debt))
-                END AS aconto_debt
-           FROM ((((((giveffektivt.annual_tax_report_gavebrev_expected_totals get
+            b.aconto_debt
+           FROM ((((giveffektivt.annual_tax_report_gavebrev_expected_totals get
              JOIN data data_1 ON (((data_1.tin = get.tin) AND (data_1.year = (get.year - (1)::numeric)))))
              JOIN giveffektivt.annual_tax_report_gavebrev_all_payments gap ON (((gap.tin = get.tin) AND (gap.year = get.year))))
              LEFT JOIN giveffektivt.max_tax_deduction m ON ((m.year = get.year)))
-             CROSS JOIN LATERAL ( SELECT GREATEST((0)::numeric, (get.expected_total - LEAST((0)::numeric, data_1.aconto_debt))) AS can_be_reported_this_year) a)
-             CROSS JOIN LATERAL ( SELECT round(LEAST((get.income * 0.15), LEAST(a.can_be_reported_this_year, (gap.actual_total + GREATEST((0)::numeric, data_1.aconto_debt))))) AS gavebrev_total,
-                    LEAST(a.can_be_reported_this_year, (gap.actual_total + GREATEST((0)::numeric, data_1.aconto_debt))) AS uncapped_gavebrev_total) b)
-             CROSS JOIN LATERAL ( SELECT LEAST(COALESCE(LEAST(m.value, get.limit_normal_donation), (0)::numeric), GREATEST((0)::numeric, ((gap.actual_total + GREATEST((0)::numeric, data_1.aconto_debt)) - b.uncapped_gavebrev_total))) AS non_gavebrev_total) c)
+             CROSS JOIN LATERAL giveffektivt.gavebrev_tax_year_result(get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, data_1.aconto_debt, true) b(can_be_reported_this_year, non_gavebrev_total, gavebrev_total, aconto_debt))
         )
  SELECT tin,
     year,
@@ -3625,7 +3661,7 @@ CREATE VIEW giveffektivt.gavebrev_checkins_to_create AS
         )
  SELECT e.donor_id,
     e.year,
-    COALESCE(c.income_verified, c.income_preliminary, c.income_inferred, (0)::numeric) AS income_inferred
+    COALESCE(c.income_verified, c.income_preliminary, c.income_inferred) AS income_inferred
    FROM ((eligible_years e
      LEFT JOIN giveffektivt.gavebrev_checkin existing ON (((existing.donor_id = e.donor_id) AND (existing.year = e.year))))
      LEFT JOIN LATERAL ( SELECT c_1.income_verified,
@@ -3750,25 +3786,39 @@ CREATE VIEW giveffektivt.kpi AS
                    FROM giveffektivt.donations_overview_internal
                   WHERE (donations_overview_internal.status = 'charged'::giveffektivt.charge_status)
                   GROUP BY donations_overview_internal.email) unnamed_subquery
+        ), gavebrev_kpi_checkins AS (
+         SELECT gavebrev_checkin.donor_id,
+            gavebrev_checkin.year,
+            gavebrev_checkin.income_preliminary,
+            gavebrev_checkin.income_verified,
+            gavebrev_checkin.percentage_tier_threshold
+           FROM giveffektivt.gavebrev_checkin
+        UNION ALL
+         SELECT gavebrev_checkins_to_create.donor_id,
+            gavebrev_checkins_to_create.year,
+            NULL::numeric,
+            NULL::numeric,
+            NULL::numeric
+           FROM giveffektivt.gavebrev_checkins_to_create
         ), missing_gavebrev_income_proof AS (
          SELECT (count(DISTINCT c.donor_id))::numeric AS missing_gavebrev_income_proof
-           FROM giveffektivt.gavebrev_checkin c
+           FROM gavebrev_kpi_checkins c
           WHERE ((c.income_verified IS NULL) AND (CURRENT_DATE > make_date(((c.year)::integer + 1), 3, 15)) AND (EXISTS ( SELECT 1
                    FROM giveffektivt.gavebrev g
-                  WHERE ((g.donor_id = c.donor_id) AND (g.status = 'signed'::giveffektivt.gavebrev_status) AND (g.started_at < make_date(((c.year)::integer + 1), 1, 1)) AND (g.stopped_at > make_date((c.year)::integer, 1, 1)) AND ((g.type = 'percentage'::giveffektivt.gavebrev_type) OR (COALESCE(g.minimal_income, (0)::numeric) > (0)::numeric))))))
+                  WHERE ((g.donor_id = c.donor_id) AND (g.status = 'signed'::giveffektivt.gavebrev_status) AND (g.started_at < make_date(((c.year)::integer + 1), 1, 1)) AND (g.stopped_at > make_date((c.year)::integer, 1, 1))))))
         ), missing_gavebrev_preliminary_income AS (
          SELECT (count(DISTINCT c.donor_id))::numeric AS missing_gavebrev_preliminary_income
-           FROM giveffektivt.gavebrev_checkin c
+           FROM gavebrev_kpi_checkins c
           WHERE ((c.income_preliminary IS NULL) AND (c.income_verified IS NULL) AND (c.year = (((EXTRACT(year FROM CURRENT_DATE))::integer -
                 CASE
                     WHEN (CURRENT_DATE >= make_date((EXTRACT(year FROM CURRENT_DATE))::integer, 12, 1)) THEN 0
                     ELSE 1
                 END))::numeric) AND (EXISTS ( SELECT 1
                    FROM giveffektivt.gavebrev g
-                  WHERE ((g.donor_id = c.donor_id) AND (g.status = 'signed'::giveffektivt.gavebrev_status) AND (g.started_at < make_date(((c.year)::integer + 1), 1, 1)) AND (g.stopped_at > make_date((c.year)::integer, 1, 1)) AND ((g.type = 'percentage'::giveffektivt.gavebrev_type) OR (COALESCE(g.minimal_income, (0)::numeric) > (0)::numeric))))))
+                  WHERE ((g.donor_id = c.donor_id) AND (g.status = 'signed'::giveffektivt.gavebrev_status) AND (g.started_at < make_date(((c.year)::integer + 1), 1, 1)) AND (g.stopped_at > make_date((c.year)::integer, 1, 1))))))
         ), missing_gavebrev_percentage_tier_threshold AS (
          SELECT (count(DISTINCT c.donor_id))::numeric AS missing_gavebrev_percentage_tier_threshold
-           FROM giveffektivt.gavebrev_checkin c
+           FROM gavebrev_kpi_checkins c
           WHERE ((c.percentage_tier_threshold IS NULL) AND (c.year = (((EXTRACT(year FROM CURRENT_DATE))::integer -
                 CASE
                     WHEN (CURRENT_DATE >= make_date((EXTRACT(year FROM CURRENT_DATE))::integer, 12, 1)) THEN 0

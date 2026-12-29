@@ -21,6 +21,7 @@ import {
 } from "./submit";
 import { Logo } from "./logo";
 import { OutgoingTransfers } from "./outgoing-transfers";
+import { Gavebreve } from "./gavebrev";
 
 export const maxDuration = 3600;
 const tabs = {
@@ -28,6 +29,7 @@ const tabs = {
   afstem: "Afstem",
   historik: "Posteringer",
   overfoersler: "Overførsler",
+  gavebreve: "Gavebreve",
   regler: "Regler",
 };
 
@@ -99,7 +101,7 @@ export default async function Admin({
     .trim()
     .slice(0, 100);
   const page = Math.min(100000, Math.max(1, parseInt(params.side) || 1));
-  const detail = /^\d{1,18}$/.test(params.bilag) ? params.bilag : "";
+  const detail = tab !== "gavebreve" && /^\d{1,18}$/.test(params.bilag) ? params.bilag : "";
   const {
     budget: b,
     rules,
@@ -236,7 +238,7 @@ export default async function Admin({
           </>
         ) : (
           <>
-            <h1>{tabs[tab]}</h1>
+            {tab === "gavebreve" ? <Gavebreve title={tabs[tab]} /> : <h1>{tabs[tab]}</h1>}
             {tab === "overfoersler" && <OutgoingTransfers />}
             {tab === "oversigt" && (
               <div className="columns">

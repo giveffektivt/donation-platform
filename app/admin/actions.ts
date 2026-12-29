@@ -18,6 +18,7 @@ import {
 } from "src/admin/import";
 import { reconcileProviders } from "src/admin/settlements";
 import { sendVouchers } from "src/admin/accounting";
+import { changeAdminGavebrevStatus, createAdminGavebrev, saveAdminGavebrevCheckin, saveAdminGavebrevTaxChoice, stopAdminGavebrev } from "src/admin/gavebrev";
 import { changeTransferDestination, previewOutgoingTransfer, registerOutgoingTransfer } from "src/admin/transfers";
 
 export async function signOut() {
@@ -166,6 +167,26 @@ export async function perform(form: FormData): Promise<Result> {
       case "match_transfer":
         await dbExecuteInTransaction((db) => matchTransfers(db, id, picked()));
         message = "Overførslen er matchet.";
+        break;
+      case "create_gavebrev":
+        await dbExecuteInTransaction((db) => createAdminGavebrev(db, field));
+        message = "Gavebrevet er oprettet.";
+        break;
+      case "status_gavebrev":
+        await dbExecuteInTransaction((db) => changeAdminGavebrevStatus(db, id, field("previous"), field("status")));
+        message = "Gavebrevets status er gemt.";
+        break;
+      case "stop_gavebrev":
+        await dbExecuteInTransaction((db) => stopAdminGavebrev(db, id));
+        message = "Gavebrevet er stoppet.";
+        break;
+      case "gavebrev_checkin":
+        await dbExecuteInTransaction((db) => saveAdminGavebrevCheckin(db, id, field("year"), field("source"), field("amount")));
+        message = field("source") === "percentage_tier_threshold" ? "Tringrænsen er gemt." : "Indkomsten er gemt.";
+        break;
+      case "gavebrev_tax_choice":
+        await dbExecuteInTransaction((db) => saveAdminGavebrevTaxChoice(db, id, field("year"), field("choice")));
+        message = "Skattevalget er gemt.";
         break;
       case "send": {
         const count = await sendVouchers(

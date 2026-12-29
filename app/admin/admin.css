@@ -363,7 +363,7 @@ section {
 .rules-table :is(th, td):last-child {
   padding-right: 0;
 }
-.transfer-form select {
+select {
   max-width: 100%;
   min-width: 0;
   padding: 8px 20px;
@@ -372,6 +372,188 @@ section {
   background: var(--bg);
   color: inherit;
   font: inherit;
+}
+select:not([multiple]):not([size]) {
+  appearance: none;
+  padding-right: 44px;
+  background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%23fafafa' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 17px center / 12px 8px;
+}
+@media (forced-colors: active) {
+  select:not([multiple]):not([size]) {
+    appearance: auto;
+    padding-right: 20px;
+    background-image: none;
+  }
+}
+.row.gavebrev-heading {
+  margin-block: clamp(40px, 6vw, 72px) 32px;
+}
+.gavebrev-heading h1 {
+  margin: 0;
+}
+.gavebrev-heading > button {
+  margin-inline-start: auto;
+}
+.gavebrev-group {
+  margin-block: 24px;
+}
+.gavebrev-group h2, .gavebrev-emails {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.gavebrev-emails {
+  margin-top: 0;
+  color: var(--muted);
+}
+.gavebrev-income-line {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) 5rem;
+  align-items: center;
+  gap: 8px;
+}
+.gavebrev-chart-tier .gavebrev-income-line {
+  grid-template-columns: minmax(max-content, 1fr) 5rem 9rem;
+}
+.gavebrev-income-line > :first-child {
+  text-align: right;
+}
+.gavebrev-income-line > button {
+  justify-self: end;
+}
+.gavebrev-year-checkin + .gavebrev-year-checkin {
+  margin-top: 4px;
+}
+.gavebrev-verified {
+  color: var(--green);
+  font-weight: 600;
+}
+.gavebrev-overdue {
+  color: var(--alert);
+  white-space: nowrap;
+}
+.gavebrev-income-line p {
+  margin: 0;
+}
+.gavebrev-donor {
+  margin-top: 12px;
+}
+.gavebrev-donor + .gavebrev-donor {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.gavebrev-chart-wrap {
+  overflow-x: auto;
+}
+.gavebrev-chart-wrap + .gavebrev-donor {
+  margin-top: 26px;
+}
+.gavebrev-chart {
+  width: min(100%, 52rem);
+  border-collapse: collapse;
+  margin-block: 12px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.gavebrev-chart.gavebrev-chart-tier {
+  width: min(100%, 62rem);
+}
+.gavebrev-chart :is(th, td) {
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.gavebrev-chart thead {
+  color: var(--muted);
+  font-size: 13px;
+}
+.gavebrev-chart-status {
+  min-width: 24px;
+  padding-right: 8px;
+  text-align: center;
+}
+.gavebrev-chart-year {
+  text-align: left;
+  padding-right: 10px;
+}
+.gavebrev-chart-amount {
+  text-align: right;
+  padding-inline: 10px;
+}
+.gavebrev-chart .gavebrev-chart-income {
+  text-align: left;
+  white-space: normal;
+  width: 1%;
+  padding: 4px 4px 4px 0;
+  overflow-wrap: anywhere;
+}
+.gavebrev-chart-legend {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gavebrev-chart-plot {
+  position: relative;
+  width: 100%;
+  min-width: 80px;
+  background: var(--panel);
+}
+.gavebrev-chart-plot::after {
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  border-left: 1px solid var(--muted);
+  content: "";
+}
+.gavebrev-chart-plot > span {
+  position: absolute;
+  top: 50%;
+  height: 10px;
+  transform: translateY(-50%);
+  border-radius: 4px;
+}
+.gavebrev-chart .under {
+  right: 50%;
+  background: var(--alert);
+}
+.gavebrev-chart .over {
+  left: 50%;
+  background: var(--green);
+}
+.gavebrev-agreements {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.gavebrev-agreements > li {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  align-items: baseline;
+  column-gap: clamp(16px, 3vw, 28px);
+  padding: 3px 0;
+  line-height: 1.35;
+}
+.gavebrev-agreements > li > :is(strong, small) {
+  grid-column: 1;
+  overflow-wrap: anywhere;
+}
+.gavebrev-agreements > li > button {
+  grid-area: 1 / 2;
+}
+.gavebrev-agreement-meta {
+  grid-row: 2;
+  color: var(--muted);
+  font-size: 13px;
+}
+.gavebrev-form {
+  display: grid;
+  gap: 12px;
+}
+.gavebrev-tax-choice {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 20px;
+}
+.gavebrev-form :is(input:not([type="hidden"]), select) {
+  width: 100%;
 }
 .transfer-table {
   margin: 20px 0 24px;
@@ -647,6 +829,31 @@ article .bank-match-form {
 }
 .admin-dialog::backdrop {
   background: rgb(0 0 0 / 70%);
+}
+.admin-dialog-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.admin-dialog-close {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font-size: 24px;
+  line-height: 1;
+}
+.admin-dialog-heading h2, .admin-dialog-heading p {
+  margin: 0;
+}
+.admin-dialog-heading p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 15px;
 }
 .admin-dialog label {
   display: grid;

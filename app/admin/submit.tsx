@@ -158,6 +158,24 @@ export function MatchFields({
   );
 }
 
+export function DialogHeading({ id, title, subtitle }: {
+  id: string;
+  title: string;
+  subtitle?: React.ReactNode;
+}) {
+  return (
+    <div className="admin-dialog-heading">
+      <div>
+        <h2 id={id}>{title}</h2>
+        {subtitle && <p id={`${id}-subtitle`}>{subtitle}</p>}
+      </div>
+      <form method="dialog">
+        <button type="submit" className="quiet admin-dialog-close" aria-label="Luk dialog">×</button>
+      </form>
+    </div>
+  );
+}
+
 export function IgnoreActions({
   id,
   description,
@@ -189,8 +207,8 @@ export function IgnoreActions({
         </div>
       </ActionForm>
       {canRememberText && (
-        <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} onClose={() => setEditing(false)}>
-          <h3 id={titleId}>Ignorér denne og lignende posteringer</h3>
+        <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} aria-describedby={`${titleId}-subtitle`} onClose={() => setEditing(false)}>
+          <DialogHeading id={titleId} title="Ignorér posteringer" subtitle="Denne og lignende posteringer" />
           <p>Reglen gælder åbne og fremtidige posteringer. Brug <code>*</code> for vilkårlig tekst.</p>
           {editing && (
             <ActionForm onSuccess={() => dialog.current?.close()}>
@@ -231,8 +249,8 @@ export function TransferDestination({ id, version, earmark, recipient, choices }
       <button className="quiet transfer-button" type="button" aria-label={`Skift modtager for ${earmark}`} aria-haspopup="dialog" onClick={() => setEditing(true)}>
         Skift
       </button>
-      <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} onClose={() => setEditing(false)}>
-        <h3 id={titleId}>Skift modtager for {earmark}</h3>
+      <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} aria-describedby={`${titleId}-subtitle`} onClose={() => setEditing(false)}>
+        <DialogHeading id={titleId} title="Skift modtager" subtitle={earmark} />
         <p>Nuværende modtager: {recipient}</p>
         {editing && (
           <ActionForm className="transfer-form" onSuccess={() => dialog.current?.close()}>
@@ -281,9 +299,8 @@ export function TransferRegistration({ earmark, recipient, ...registration }: Re
         disabled={Number(registration.amount) <= 0} onClick={() => setEditing(true)}>
         Opret overførsel
       </button>
-      <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} onClose={() => setEditing(false)}>
-        <h3 id={titleId}>Opret overførsel</h3>
-        <p>{earmark} → {recipient}</p>
+      <dialog ref={dialog} className="admin-dialog" aria-labelledby={titleId} aria-describedby={`${titleId}-subtitle`} onClose={() => setEditing(false)}>
+        <DialogHeading id={titleId} title="Opret overførsel" subtitle={`${earmark} → ${recipient}`} />
         <p>Registreringen reserverer donationerne, men sender ikke penge. Afstem betalingen, når den fremgår af kontoudtoget.</p>
         {editing && <TransferRegistrationForm {...registration} close={() => dialog.current?.close()} />}
       </dialog>
