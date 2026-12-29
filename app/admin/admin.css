@@ -354,9 +354,6 @@ section {
 .skat-note {
   font-size: 0.875rem;
 }
-.skat-gaveskema-status {
-  margin-top: 16px;
-}
 .skat-cpr-table :is(th, td):last-child,
 .skat-csv-table :is(th, td):nth-child(6),
 .skat-csv-table tfoot :is(th, td):nth-child(-n+2) {

@@ -60,39 +60,37 @@ export async function Skat() {
           </table></div>
         </details>
       </section>}
-      <section>
-        <h2>{correction ? "Rettelser til indberetningen" : "Indberetning"} for {batch?.year ?? year}</h2>
-        {batch?.rows.length ? <>
-          {correction ? <p>Kun differencer indberettes med rettekode 1. Negative beløb trækkes fra.</p> : <p className="skat-note">A = almindelige donationer. L = gavebreve.</p>}
-          {draft && <p>CSV-filen er låst til rækkerne nedenfor. Bekræft først, når filen er uploadet til Skattestyrelsen.</p>}
-          {draft ? <div className="row">
-            <a href={`/admin/skat/csv?id=${draft.id}`} download>Download CSV</a>
-            <ActionForm>
-              <Fields action="confirm_skat" values={{ id: draft.id }} />
-              <Submit primary>Bekræft upload til Skattestyrelsen</Submit>
-            </ActionForm>
-            <ActionForm className="row skat-discard">
-              <Fields action="discard_skat" values={{ id: draft.id }} />
-              <label><input type="checkbox" required /> Filen er ikke uploadet</label>
-              <Submit>Kassér CSV-kladden</Submit>
-            </ActionForm>
-          </div> : <ActionForm>
-            <Fields action="prepare_skat" values={{ year: batch.year }} />
-            <Submit primary>Klargør CSV til download</Submit>
-          </ActionForm>}
-          <details className="skat-preview">
-            <summary>Vis CSV-rækker ({batch.rows.length})</summary>
-            <div className="skat-table skat-csv-table"><table>
-              <thead><tr>{csvLabels.map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
-              <tbody>{batch.rows.map((row) => <tr key={`${row.donor_cpr}-${row.ll8a_or_gavebrev}`}>
-                {taxColumns.map((column) => <td key={column}>{row[column]}</td>)}
-              </tr>)}</tbody>
-              <tfoot><tr><th scope="row" colSpan={5}>I alt</th><td>{batch.total}</td><td colSpan={3}>kr.</td></tr></tfoot>
-            </table></div>
-          </details>
-        </> : <p>{tax?.reported ? "Der er ingen ændringer at indberette." : "Der er ingen beløb at indberette."}</p>}
-      </section>
-      <section>
+      {batch && batch.rows.length > 0 && <section>
+        <h2>{correction ? "Rettelser til indberetningen" : "Indberetning"} for {batch.year}</h2>
+        {correction ? <p>Kun differencer indberettes med rettekode 1. Negative beløb trækkes fra.</p> : <p className="skat-note">A = almindelige donationer. L = gavebreve.</p>}
+        {draft && <p>CSV-filen er låst til rækkerne nedenfor. Bekræft først, når filen er uploadet til Skattestyrelsen.</p>}
+        {draft ? <div className="row">
+          <a href={`/admin/skat/csv?id=${draft.id}`} download>Download CSV</a>
+          <ActionForm>
+            <Fields action="confirm_skat" values={{ id: draft.id }} />
+            <Submit primary>Bekræft upload til Skattestyrelsen</Submit>
+          </ActionForm>
+          <ActionForm className="row skat-discard">
+            <Fields action="discard_skat" values={{ id: draft.id }} />
+            <label><input type="checkbox" required /> Filen er ikke uploadet</label>
+            <Submit>Kassér CSV-kladden</Submit>
+          </ActionForm>
+        </div> : <ActionForm>
+          <Fields action="prepare_skat" values={{ year: batch.year }} />
+          <Submit primary>Klargør CSV til download</Submit>
+        </ActionForm>}
+        <details className="skat-preview">
+          <summary>Vis CSV-rækker ({batch.rows.length})</summary>
+          <div className="skat-table skat-csv-table"><table>
+            <thead><tr>{csvLabels.map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+            <tbody>{batch.rows.map((row) => <tr key={`${row.donor_cpr}-${row.ll8a_or_gavebrev}`}>
+              {taxColumns.map((column) => <td key={column}>{row[column]}</td>)}
+            </tr>)}</tbody>
+            <tfoot><tr><th scope="row" colSpan={5}>I alt</th><td>{batch.total}</td><td colSpan={3}>kr.</td></tr></tfoot>
+          </table></div>
+        </details>
+      </section>}
+      {changed && <section>
         <h2>Gaveskema for {year}</h2>
         <div className="skat-table skat-gaveskema-table"><table aria-label={`Gaveskema for ${year}`}>
           <tbody>{gaveskemaRows.map(([label, value, old]) => <tr key={label}>
@@ -100,11 +98,11 @@ export async function Skat() {
             <td>{value}{old !== undefined && old !== value && <small>Sidst indberettet: {old}</small>}</td>
           </tr>)}</tbody>
         </table></div>
-        {changed ? <ActionForm className="skat-gaveskema-confirm">
+        <ActionForm className="skat-gaveskema-confirm">
           <Fields action="confirm_gaveskema" values={{ version: gaveskema.version }} />
           <Submit primary>{previous ? "Bekræft indberetning af rettelser til Skattestyrelsen" : "Bekræft indberetning til Skattestyrelsen"}</Submit>
-        </ActionForm> : <p className="skat-note skat-gaveskema-status">Gaveskemaet er registreret som indberettet, og tallene er uændrede.</p>}
-      </section>
+        </ActionForm>
+      </section>}
       <section>
         <h2>Fradragsgrænse for {deduction.year}</h2>
         <div className="row skat-deduction">
