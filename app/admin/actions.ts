@@ -20,6 +20,7 @@ import { reconcileProviders } from "src/admin/settlements";
 import { sendVouchers } from "src/admin/accounting";
 import { changeAdminGavebrevStatus, createAdminGavebrev, saveAdminGavebrevCheckin, saveAdminGavebrevTaxChoice, stopAdminGavebrev } from "src/admin/gavebrev";
 import { changeTransferDestination, previewOutgoingTransfer, registerOutgoingTransfer } from "src/admin/transfers";
+import { closeSkatExport, confirmGaveskema, correctSkatCpr, mergeSkatDonor, prepareSkatExport, saveMaxTaxDeduction } from "src/admin/skat";
 
 export async function signOut() {
   await logout();
@@ -187,6 +188,33 @@ export async function perform(form: FormData): Promise<Result> {
       case "gavebrev_tax_choice":
         await dbExecuteInTransaction((db) => saveAdminGavebrevTaxChoice(db, id, field("year"), field("choice")));
         message = "Skattevalget er gemt.";
+        break;
+      case "prepare_skat":
+        await dbExecuteInTransaction((db) => prepareSkatExport(db, field("year")));
+        message = "CSV-filen er klar til download.";
+        break;
+      case "confirm_skat":
+      case "discard_skat": {
+        const confirm = field("action") === "confirm_skat";
+        await dbExecuteInTransaction((db) => closeSkatExport(db, id, confirm));
+        message = confirm ? "Indberetningen er registreret." : "CSV-kladden er kasseret.";
+        break;
+      }
+      case "confirm_gaveskema":
+        await dbExecuteInTransaction((db) => confirmGaveskema(db, field("version")));
+        message = "Gaveskemaet er registreret som indberettet.";
+        break;
+      case "max_tax_deduction":
+        await dbExecuteInTransaction((db) => saveMaxTaxDeduction(db, field("year"), field("value")));
+        message = "Fradragsgrænsen er gemt.";
+        break;
+      case "correct_skat_cpr":
+        await dbExecuteInTransaction((db) => correctSkatCpr(db, id, field("previous"), field("tin")));
+        message = "CPR-nummeret er rettet.";
+        break;
+      case "merge_skat_donor":
+        await dbExecuteInTransaction((db) => mergeSkatDonor(db, id, field("target")));
+        message = "Donorprofilerne er lagt sammen.";
         break;
       case "send": {
         const count = await sendVouchers(

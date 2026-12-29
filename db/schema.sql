@@ -1,6 +1,6 @@
 \restrict dbmate
 
--- Dumped from database version 17.2
+-- Dumped from database version 17.12 (Debian 17.12-1.pgdg13+1)
 -- Dumped by pg_dump version 18.7
 
 SET statement_timeout = 0;
@@ -2114,7 +2114,18 @@ CREATE TABLE giveffektivt.max_tax_deduction (
 --
 
 CREATE VIEW giveffektivt.annual_tax_report_gavebrev_results AS
- WITH RECURSIVE data AS (
+ WITH RECURSIVE inputs AS MATERIALIZED (
+         SELECT get.tin,
+            get.year,
+            get.expected_total,
+            gap.actual_total,
+            get.income,
+            get.limit_normal_donation,
+            m.value AS max_deduction
+           FROM ((giveffektivt.annual_tax_report_gavebrev_expected_totals get
+             JOIN giveffektivt.annual_tax_report_gavebrev_all_payments gap ON (((gap.tin = get.tin) AND (gap.year = get.year))))
+             LEFT JOIN giveffektivt.max_tax_deduction m ON ((m.year = get.year)))
+        ), data AS (
          SELECT _a.tin,
             _a.year,
             _a.can_be_reported_this_year,
@@ -2127,29 +2138,25 @@ CREATE VIEW giveffektivt.annual_tax_report_gavebrev_results AS
                     get.year,
                     b.can_be_reported_this_year,
                     get.expected_total,
-                    gap.actual_total,
+                    get.actual_total,
                     b.non_gavebrev_total,
                     b.gavebrev_total AS result,
                     b.aconto_debt
-                   FROM (((giveffektivt.annual_tax_report_gavebrev_expected_totals get
-                     JOIN giveffektivt.annual_tax_report_gavebrev_all_payments gap ON (((gap.tin = get.tin) AND (gap.year = get.year))))
-                     LEFT JOIN giveffektivt.max_tax_deduction m ON ((m.year = get.year)))
-                     CROSS JOIN LATERAL giveffektivt.gavebrev_tax_year_result(get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, NULL::numeric, false) b(can_be_reported_this_year, non_gavebrev_total, gavebrev_total, aconto_debt))
+                   FROM (inputs get
+                     CROSS JOIN LATERAL giveffektivt.gavebrev_tax_year_result(get.expected_total, get.actual_total, get.income, get.limit_normal_donation, get.max_deduction, NULL::numeric, false) b(can_be_reported_this_year, non_gavebrev_total, gavebrev_total, aconto_debt))
                   ORDER BY get.tin, get.year) _a
         UNION ALL
          SELECT get.tin,
             get.year,
             b.can_be_reported_this_year,
             get.expected_total,
-            gap.actual_total,
+            get.actual_total,
             b.non_gavebrev_total,
             b.gavebrev_total AS result,
             b.aconto_debt
-           FROM ((((giveffektivt.annual_tax_report_gavebrev_expected_totals get
+           FROM ((inputs get
              JOIN data data_1 ON (((data_1.tin = get.tin) AND (data_1.year = (get.year - (1)::numeric)))))
-             JOIN giveffektivt.annual_tax_report_gavebrev_all_payments gap ON (((gap.tin = get.tin) AND (gap.year = get.year))))
-             LEFT JOIN giveffektivt.max_tax_deduction m ON ((m.year = get.year)))
-             CROSS JOIN LATERAL giveffektivt.gavebrev_tax_year_result(get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, data_1.aconto_debt, true) b(can_be_reported_this_year, non_gavebrev_total, gavebrev_total, aconto_debt))
+             CROSS JOIN LATERAL giveffektivt.gavebrev_tax_year_result(get.expected_total, get.actual_total, get.income, get.limit_normal_donation, get.max_deduction, data_1.aconto_debt, true) b(can_be_reported_this_year, non_gavebrev_total, gavebrev_total, aconto_debt))
         )
  SELECT tin,
     year,
@@ -2167,19 +2174,29 @@ CREATE VIEW giveffektivt.annual_tax_report_gavebrev_results AS
 --
 
 CREATE VIEW giveffektivt.annual_tax_report_data AS
- WITH with_gavebrev AS (
+ WITH gavebrev_results AS MATERIALIZED (
+         SELECT annual_tax_report_gavebrev_results.tin,
+            annual_tax_report_gavebrev_results.year,
+            annual_tax_report_gavebrev_results.can_be_reported_this_year,
+            annual_tax_report_gavebrev_results.expected_total,
+            annual_tax_report_gavebrev_results.actual_total,
+            annual_tax_report_gavebrev_results.non_gavebrev_total,
+            annual_tax_report_gavebrev_results.result,
+            annual_tax_report_gavebrev_results.aconto_debt
+           FROM giveffektivt.annual_tax_report_gavebrev_results
+        ), with_gavebrev AS (
          SELECT DISTINCT ON (gr.tin) 'L'::text AS ll8a_or_gavebrev,
             gr.tin,
             gr.result AS total,
             gr.aconto_debt,
             gr.year
-           FROM giveffektivt.annual_tax_report_gavebrev_results gr
+           FROM gavebrev_results gr
           ORDER BY gr.tin, gr.year DESC
         ), gavebrev_current_non_gavebrev_total AS (
          SELECT DISTINCT ON (gr.tin) gr.tin,
             gr.year,
             gr.non_gavebrev_total
-           FROM giveffektivt.annual_tax_report_gavebrev_results gr
+           FROM gavebrev_results gr
           ORDER BY gr.tin, gr.year DESC
         ), without_gavebrev AS (
          SELECT 'A'::text AS ll8a_or_gavebrev,
@@ -2309,29 +2326,46 @@ CREATE TABLE giveffektivt.skat (
 
 
 --
+-- Name: skat_reported_totals; Type: VIEW; Schema: giveffektivt; Owner: -
+--
+
+CREATE VIEW giveffektivt.skat_reported_totals AS
+ WITH latest_original AS (
+         SELECT DISTINCT ON (skat.year, skat.donor_cpr, skat.ll8a_or_gavebrev) skat.year,
+            skat.donor_cpr,
+            skat.ll8a_or_gavebrev,
+            skat.created_at,
+            skat.id
+           FROM giveffektivt.skat
+          WHERE (skat.rettekode = (0)::numeric)
+          ORDER BY skat.year, skat.donor_cpr, skat.ll8a_or_gavebrev, skat.created_at DESC, skat.id DESC
+        )
+ SELECT s.year,
+    s.donor_cpr,
+    s.ll8a_or_gavebrev,
+    sum(s.total) AS total
+   FROM (giveffektivt.skat s
+     LEFT JOIN latest_original b USING (year, donor_cpr, ll8a_or_gavebrev))
+  WHERE
+        CASE
+            WHEN (s.rettekode = (0)::numeric) THEN (s.id = b.id)
+            ELSE ((b.id IS NULL) OR (s.created_at >= b.created_at))
+        END
+  GROUP BY s.year, s.donor_cpr, s.ll8a_or_gavebrev;
+
+
+--
 -- Name: annual_tax_report_pending_update; Type: VIEW; Schema: giveffektivt; Owner: -
 --
 
 CREATE VIEW giveffektivt.annual_tax_report_pending_update AS
- WITH target_year AS (
-         SELECT min(annual_tax_report.year) AS year
-           FROM giveffektivt.annual_tax_report
-        ), last_reported AS (
-         SELECT DISTINCT ON (s_1.donor_cpr, s_1.ll8a_or_gavebrev, s_1.year) s_1.id,
-            s_1.const,
-            s_1.ge_cvr,
+ WITH last_reported AS (
+         SELECT s_1.year,
             s_1.donor_cpr,
-            s_1.year,
-            s_1.blank,
-            s_1.total,
             s_1.ll8a_or_gavebrev,
-            s_1.ge_notes,
-            s_1.rettekode,
-            s_1.created_at,
-            s_1.updated_at
-           FROM (giveffektivt.skat s_1
-             JOIN target_year y ON ((y.year = s_1.year)))
-          ORDER BY s_1.donor_cpr, s_1.ll8a_or_gavebrev, s_1.year, s_1.created_at DESC
+            s_1.total
+           FROM (giveffektivt.skat_reported_totals s_1
+             JOIN giveffektivt.annual_tax_report_const c ON ((s_1.year = EXTRACT(year FROM c.year_from))))
         )
  SELECT COALESCE(a.year, s.year) AS year,
     COALESCE(a.donor_cpr, s.donor_cpr) AS donor_cpr,
@@ -4056,6 +4090,21 @@ CREATE TABLE giveffektivt.schema_migrations (
 
 
 --
+-- Name: skat_export_draft; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.skat_export_draft (
+    active boolean DEFAULT true NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    year integer NOT NULL,
+    rows jsonb NOT NULL,
+    total numeric NOT NULL,
+    ledger_version text NOT NULL,
+    CONSTRAINT skat_export_draft_active_check CHECK (active)
+);
+
+
+--
 -- Name: skat_gaveskema; Type: TABLE; Schema: giveffektivt; Owner: -
 --
 
@@ -5340,6 +5389,14 @@ ALTER TABLE ONLY giveffektivt.schema_migrations
 
 
 --
+-- Name: skat_export_draft skat_export_draft_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.skat_export_draft
+    ADD CONSTRAINT skat_export_draft_pkey PRIMARY KEY (active);
+
+
+--
 -- Name: survey survey_email_created_at_key; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
 --
 
@@ -5943,4 +6000,5 @@ INSERT INTO giveffektivt.schema_migrations (version) VALUES
     ('20261226175016'),
     ('20261227160727'),
     ('20261228144036'),
+    ('20261229154622'),
     ('99999999999999');

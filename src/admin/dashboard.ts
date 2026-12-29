@@ -170,7 +170,11 @@ export async function dashboard(
 ) {
   const {
     rows: [budget],
-  } = await db.query(`select *,booked::text as day from bank_budget`);
+  } = await db.query(tab === "skat"
+    ? `select count(*)::int as outstanding from bank_transaction
+       where matched_at is null and kind <> 'ignored'
+         and exists (select from bank_transaction where kind <> 'external')`
+    : `select *,booked::text as day from bank_budget`);
   const data = detail ? await voucher(db, detail) : null;
   const overview = tab === "oversigt" && !!budget;
   const expected = overview

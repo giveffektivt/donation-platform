@@ -12,7 +12,8 @@ const admin = new Client();
 await admin.connect();
 
 try {
-  const sql = (await readFile(new URL("../db/schema.sql", import.meta.url), "utf8"))
+  const schemaFile = process.env.TEST_SCHEMA_FILE ?? new URL("../db/schema.sql", import.meta.url);
+  const sql = (await readFile(schemaFile, "utf8"))
     .split("\n")
     .filter((line) => !line.startsWith("\\"))
     .join("\n")

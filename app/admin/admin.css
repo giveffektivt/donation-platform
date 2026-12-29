@@ -353,6 +353,84 @@ section {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.skat-csv-table :is(th, td),
+.skat-cpr-table :is(th, td):not(:first-child) {
+  white-space: nowrap;
+}
+.skat-table.skat-gaveskema-table {
+  margin-bottom: 8px;
+}
+.skat-gaveskema-table td:last-child {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+.skat-gaveskema-table small {
+  display: block;
+}
+.skat-gaveskema-table small,
+.skat-note {
+  color: var(--muted);
+}
+.skat-note {
+  font-size: 0.875rem;
+}
+.skat-gaveskema-status {
+  margin-top: 16px;
+}
+.skat-cpr-table :is(th, td):last-child,
+.skat-csv-table :is(th, td):nth-child(6),
+.skat-csv-table tfoot :is(th, td):nth-child(-n+2) {
+  text-align: right;
+}
+.skat-csv-table tfoot td {
+  font-weight: 600;
+}
+.skat-preview,
+.skat-gaveskema-confirm {
+  margin-top: 20px;
+}
+.skat-preview .skat-table {
+  margin-top: 8px;
+}
+.skat-discard {
+  column-gap: 24px;
+}
+.skat-cpr-dialog {
+  white-space: normal;
+}
+.skat-cpr-dialog input[name="tin"] {
+  margin-block: 8px;
+}
+.skat-cpr-invalid {
+  color: var(--alert);
+}
+.skat-cpr-valid {
+  color: var(--green);
+}
+.skat-cpr-manual {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.skat-deduction {
+  padding-block: 12px;
+}
+.skat-deduction-current {
+  font-size: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.skat-deduction input[type="number"] {
+  width: 9rem;
+  max-width: 100%;
+  margin-inline-start: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--fg);
+  border-radius: 48px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
 .rules-table tbody th {
   font-weight: 400;
 }
@@ -555,23 +633,26 @@ select:not([multiple]):not([size]) {
 .gavebrev-form :is(input:not([type="hidden"]), select) {
   width: 100%;
 }
-.transfer-table {
+:is(.transfer-table, .skat-table) {
   margin: 20px 0 24px;
   overflow-x: auto;
 }
-.transfer-table table {
+:is(.transfer-table, .skat-table) table {
   width: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
-.transfer-table :is(th, td) {
+:is(.transfer-table, .skat-table) :is(th, td) {
   padding: 4px 16px 4px 0;
   text-align: left;
   font-weight: 400;
 }
-.transfer-table thead th {
+:is(.transfer-table, .skat-table) thead th {
   padding-bottom: 12px;
   color: var(--muted);
+}
+.skat-table :is(th, td):last-child {
+  padding-inline-end: 0;
 }
 .transfer-table th[scope="rowgroup"] {
   padding: 16px 0 0;

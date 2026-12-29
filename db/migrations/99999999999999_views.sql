@@ -11,6 +11,7 @@ annual_tax_report_gavebrev_results,
 annual_tax_report_gavebrev_since,
 annual_tax_report_gaveskema,
 annual_tax_report_pending_update,
+skat_reported_totals,
 charged_donations,
 charged_donations_by_transfer,
 charged_donations_by_transfer_internal,
@@ -779,6 +780,8 @@ select
     date_trunc('year', now() - interval '9 months') as year_from,
     date_trunc('year', now() + interval '3 months') as year_to;
 
+grant select on annual_tax_report_const to reader_sensitive;
+
 create view annual_tax_report_current_payments as
 select
     tin,
@@ -862,6 +865,8 @@ create function gavebrev_promised_amount (
             + greatest(0, p_income - p_tier_threshold) * p_upper_rate / 100
     end
 $$;
+
+grant execute on function gavebrev_promised_amount (gavebrev_type, numeric, numeric, numeric, numeric, numeric) to reader_sensitive;
 
 create view annual_tax_report_gavebrev_expected_totals as
 select
@@ -992,8 +997,17 @@ create function gavebrev_tax_year_result (
     ) c
 $$;
 
+grant execute on function gavebrev_tax_year_result (numeric, numeric, numeric, numeric, numeric, numeric, boolean) to reader_sensitive;
+
 create view annual_tax_report_gavebrev_results as
 with recursive
+    inputs as materialized (
+        select get.tin, get.year, get.expected_total, gap.actual_total,
+            get.income, get.limit_normal_donation, m.value as max_deduction
+        from annual_tax_report_gavebrev_expected_totals get
+        inner join annual_tax_report_gavebrev_all_payments gap on gap.tin = get.tin and gap.year = get.year
+        left join max_tax_deduction m on m.year = get.year
+    ),
     data as (
         select
             *
@@ -1004,17 +1018,14 @@ with recursive
                     get.year,
                     b.can_be_reported_this_year,
                     get.expected_total,
-                    gap.actual_total,
+                    get.actual_total,
                     b.non_gavebrev_total,
                     b.gavebrev_total as result,
                     b.aconto_debt
                 from
-                    annual_tax_report_gavebrev_expected_totals get
-                    inner join annual_tax_report_gavebrev_all_payments gap on gap.tin = get.tin
-                    and gap.year = get.year
-                    left join max_tax_deduction m on m.year = get.year
+                    inputs get
                     cross join lateral gavebrev_tax_year_result(
-                        get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, null, false
+                        get.expected_total, get.actual_total, get.income, get.limit_normal_donation, get.max_deduction, null, false
                     ) b
                 order by
                     get.tin,
@@ -1026,19 +1037,16 @@ with recursive
             get.year,
             b.can_be_reported_this_year,
             get.expected_total,
-            gap.actual_total,
+            get.actual_total,
             b.non_gavebrev_total,
             b.gavebrev_total as result,
             b.aconto_debt
         from
-            annual_tax_report_gavebrev_expected_totals get
+            inputs get
             inner join data on data.tin = get.tin
             and data.year = get.year - 1
-            inner join annual_tax_report_gavebrev_all_payments gap on gap.tin = get.tin
-            and gap.year = get.year
-            left join max_tax_deduction m on m.year = get.year
             cross join lateral gavebrev_tax_year_result(
-                get.expected_total, gap.actual_total, get.income, get.limit_normal_donation, m.value, data.aconto_debt, true
+                get.expected_total, get.actual_total, get.income, get.limit_normal_donation, get.max_deduction, data.aconto_debt, true
             ) b
     )
 select
@@ -1048,6 +1056,9 @@ from
 
 create view annual_tax_report_data as
 with
+    gavebrev_results as materialized (
+        select * from annual_tax_report_gavebrev_results
+    ),
     with_gavebrev as (
         select distinct
             on (gr.tin) 'L' as ll8a_or_gavebrev,
@@ -1056,7 +1067,7 @@ with
             gr.aconto_debt,
             gr.year
         from
-            annual_tax_report_gavebrev_results gr
+            gavebrev_results gr
         order by
             gr.tin,
             gr.year desc
@@ -1067,7 +1078,7 @@ with
             gr.year,
             gr.non_gavebrev_total
         from
-            annual_tax_report_gavebrev_results gr
+            gavebrev_results gr
         order by
             gr.tin,
             gr.year desc
@@ -1128,6 +1139,8 @@ select
 grant
 select
     on annual_tax_report_gavebrev_results to reader_sensitive;
+
+grant select on annual_tax_report_gavebrev_since to reader_sensitive;
 
 --------------------------------------
 create view annual_tax_report_gaveskema as
@@ -1210,26 +1223,31 @@ select
     on annual_tax_report_gaveskema to reader;
 
 --------------------------------------
+create view skat_reported_totals as
+with latest_original as (
+    select distinct on (year, donor_cpr, ll8a_or_gavebrev)
+        year, donor_cpr, ll8a_or_gavebrev, created_at, id
+    from skat
+    where rettekode = 0
+    order by year, donor_cpr, ll8a_or_gavebrev, created_at desc, id desc
+)
+select s.year, s.donor_cpr, s.ll8a_or_gavebrev, sum(s.total) as total
+from skat s
+left join latest_original b using (year, donor_cpr, ll8a_or_gavebrev)
+where case
+    when s.rettekode = 0 then s.id = b.id
+    else b.id is null or s.created_at >= b.created_at
+end
+group by s.year, s.donor_cpr, s.ll8a_or_gavebrev;
+
+grant select on skat_reported_totals to reader_sensitive;
+
 create view annual_tax_report_pending_update as
-with
-    target_year as (
-        select
-            min(year) as year
-        from
-            annual_tax_report
-    ),
-    last_reported as (
-        select distinct
-            on (s.donor_cpr, s.ll8a_or_gavebrev, s.year) s.*
-        from
-            skat s
-            join target_year y on y.year = s.year
-        order by
-            s.donor_cpr,
-            s.ll8a_or_gavebrev,
-            s.year,
-            s.created_at desc
-    )
+with last_reported as (
+    select s.*
+    from skat_reported_totals s
+    join annual_tax_report_const c on s.year = extract(year from c.year_from)
+)
 select
     coalesce(a.year, s.year) as year,
     coalesce(a.donor_cpr, s.donor_cpr) as donor_cpr,

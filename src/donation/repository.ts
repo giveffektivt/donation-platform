@@ -633,8 +633,8 @@ export async function getDonorsDetailedByEmail(
           year,
           ll8a_or_gavebrev,
           total,
-          created_at
-        from skat
+          '-infinity'::timestamptz as created_at
+        from skat_reported_totals
       ),
       latest_skat as (
         select distinct on (donor_cpr, year, ll8a_or_gavebrev)
