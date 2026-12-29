@@ -725,7 +725,7 @@ test("A changed bank text updates an open row instead of duplicating it, and nev
   ]);
 });
 
-test("A donor rule added on the rules page matches open rows right away and requires a known code", async () => {
+test("A donor rule added directly matches open rows right away and requires a known code", async () => {
   const db = await client;
   const { code } = await register("once");
   await importStatement(db, csv([line(1, "Fra John Smith", 500)]));
@@ -753,7 +753,7 @@ test("Donor rule stats count older manual matches once per bank row and exclude 
   await manualMatch(db, may.id, other.code, null);
   await addRule(db, "fra john smith", code);
 
-  expect((await dashboard(db, "regler", 1, "", "")).rules).toEqual([
+  expect((await dashboard(db, "afstem", 1, "", "", true)).rules).toEqual([
     { description: "fra john smith", bank_msg: code, use_count: 2, last_booked: "2024-03-01" },
   ]);
 });
@@ -777,14 +777,14 @@ test("Removing a rule reopens rows it ignored, and rule-based matches are marked
     ["Til AMF", "til *"],
     ["Fra John Smith", "fra john smith"],
   ]);
-  expect((await dashboard(db, "regler", 1, "", "")).rules).toEqual([
+  expect((await dashboard(db, "afstem", 1, "", "", true)).rules).toEqual([
     { description: "fra john smith", bank_msg: code, use_count: 1, last_booked: "2024-01-01" },
     { description: "z-*", bank_msg: null, use_count: 1, last_booked: "2024-05-01" },
     { description: "til *", bank_msg: null, use_count: 2, last_booked: "2024-03-01" },
     { description: "rente", bank_msg: null, use_count: 0, last_booked: null },
   ]);
   expect(await removeRule(db, "fra john smith")).toBeNull();
-  expect((await dashboard(db, "regler", 1, "", "")).rules.some((r) => r.description === "fra john smith")).toBe(false);
+  expect((await dashboard(db, "afstem", 1, "", "", true)).rules.some((r) => r.description === "fra john smith")).toBe(false);
   await addRule(db, "til amf", null);
   expect(await removeRule(db, "til *")).toBe(1);
   expect((await dashboard(db, "afstem", 1, "", "")).transactions.map((t) => t.description)).toEqual(["Til Malaria Consortium"]);

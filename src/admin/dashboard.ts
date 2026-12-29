@@ -167,6 +167,7 @@ export async function dashboard(
   page: number,
   query: string,
   detail: string,
+  includeRules = false,
 ) {
   const {
     rows: [budget],
@@ -203,7 +204,7 @@ export async function dashboard(
     : [];
   const control = overview ? await checks(db) : null;
   const rules =
-    tab === "regler"
+    includeRules
       ? (
           await db.query<BankRule>(`with rule_matches as (
             select r.description,b.booked

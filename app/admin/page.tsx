@@ -1,3 +1,4 @@
+import { redirect } from "next/navigation";
 import { requireAdmin } from "src/admin/auth";
 import { dbExecuteInTransaction } from "src/db/client";
 import { dashboard, type BankRule } from "src/admin/dashboard";
@@ -23,6 +24,7 @@ import { Logo } from "./logo";
 import { OutgoingTransfers } from "./outgoing-transfers";
 import { Gavebreve } from "./gavebrev";
 import { Skat } from "./skat";
+import { RulesDialog } from "./rules-dialog";
 
 export const maxDuration = 3600;
 const tabs = {
@@ -32,7 +34,6 @@ const tabs = {
   overfoersler: "Overførsler",
   gavebreve: "Gavebreve",
   skat: "SKAT",
-  regler: "Regler",
 };
 
 function RuleTable({
@@ -89,6 +90,63 @@ function RuleTable({
   );
 }
 
+function RuleManagement({ rules }: { rules: BankRule[] }) {
+  return (
+    <>
+      <section>
+        <h3>Donorregler</h3>
+        <p>
+          Brug en donorregel, når den samme posteringstekst altid kommer fra
+          den samme donor. Indtast hele teksten fra kontoudtoget og donorens
+          bankkode, fx d-abcd.
+        </p>
+        <ActionForm className="row">
+          <input type="hidden" name="action" value="rule" />
+          <input
+            required
+            type="text"
+            name="description"
+            aria-label="Tekst"
+            placeholder="Fx fra john smith"
+          />
+          <input
+            required
+            type="text"
+            name="code"
+            aria-label="Bankkode"
+            placeholder="d-xxxx"
+            pattern="[dD]-[a-zA-Z0-9]{4}"
+          />
+          <Submit>Tilføj donorregel</Submit>
+        </ActionForm>
+        <RuleTable rules={rules.filter((r) => r.bank_msg !== null)} donors />
+      </section>
+      <section>
+        <h3>Ikke relevant</h3>
+        <p>
+          Brug en regel til fx renter, bankgebyrer og indbetalinger fra
+          driftskontoen til at dække gebyrer. Øremærkede udbetalinger til
+          driftskontoen skal matches som overførsler, så fjern regler, der
+          ignorerer dem. Skriv teksten fra kontoudtoget, eller brug fx rente*
+          for alle tekster, der begynder med «rente».
+        </p>
+        <ActionForm className="row">
+          <input type="hidden" name="action" value="rule" />
+          <input
+            required
+            type="text"
+            name="description"
+            aria-label="Tekst"
+            placeholder="Fx rente* eller fra driftskonto*"
+          />
+          <Submit>Tilføj ikke relevant-regel</Submit>
+        </ActionForm>
+        <RuleTable rules={rules.filter((r) => r.bank_msg === null)} />
+      </section>
+    </>
+  );
+}
+
 export default async function Admin({
   searchParams,
 }: {
@@ -96,6 +154,7 @@ export default async function Admin({
 }) {
   await requireAdmin();
   const params = await searchParams;
+  if (params.vis === "regler") redirect("/admin?vis=afstem&regler=1");
   const tab = Object.hasOwn(tabs, params.vis)
     ? (params.vis as keyof typeof tabs)
     : "oversigt";
@@ -104,6 +163,8 @@ export default async function Admin({
     .slice(0, 100);
   const page = Math.min(100000, Math.max(1, parseInt(params.side) || 1));
   const detail = tab !== "gavebreve" && tab !== "skat" && /^\d{1,18}$/.test(params.bilag) ? params.bilag : "";
+  const pending = tab === "afstem";
+  const showRules = pending && !detail && params.regler === "1";
   const {
     budget: b,
     rules,
@@ -115,8 +176,7 @@ export default async function Admin({
     expected,
     annualFees,
     checks,
-  } = await dbExecuteInTransaction((db) => dashboard(db, tab, page, q, detail));
-  const pending = tab === "afstem";
+  } = await dbExecuteInTransaction((db) => dashboard(db, tab, page, q, detail, showRules));
   const url = (side = page) =>
     `/admin?vis=${tab}&q=${encodeURIComponent(q)}&side=${side}`;
   const fields = (action: string, id?: string) => (
@@ -399,68 +459,6 @@ export default async function Admin({
                 )}
               </div>
             )}
-            {tab === "regler" && (
-              <>
-                <section>
-                  <h2>Donorregler</h2>
-                  <p>
-                    Brug en donorregel, når den samme posteringstekst altid
-                    kommer fra den samme donor. Indtast hele teksten fra
-                    kontoudtoget og donorens bankkode, fx d-abcd.
-                  </p>
-                  <ActionForm className="row">
-                    {fields("rule")}
-                    <input
-                      required
-                      type="text"
-                      name="description"
-                      aria-label="Tekst"
-                      placeholder="Fx fra john smith"
-                    />
-                    <input
-                      required
-                      type="text"
-                      name="code"
-                      aria-label="Bankkode"
-                      placeholder="d-xxxx"
-                      pattern="[dD]-[a-zA-Z0-9]{4}"
-                    />
-                    <Submit>
-                      Tilføj donorregel
-                    </Submit>
-                  </ActionForm>
-                  <RuleTable
-                    rules={rules.filter((r) => r.bank_msg !== null)}
-                    donors
-                  />
-                </section>
-                <section>
-                  <h2>Ikke relevant</h2>
-                  <p>
-                    Brug en regel til fx renter, bankgebyrer og indbetalinger
-                    fra driftskontoen til at dække gebyrer. Øremærkede
-                    udbetalinger til driftskontoen skal matches som overførsler,
-                    så fjern regler, der ignorerer dem. Skriv teksten fra
-                    kontoudtoget, eller brug fx rente* for alle tekster, der
-                    begynder med «rente».
-                  </p>
-                  <ActionForm className="row">
-                    {fields("rule")}
-                    <input
-                      required
-                      type="text"
-                      name="description"
-                      aria-label="Tekst"
-                      placeholder="Fx rente* eller fra driftskonto*"
-                    />
-                    <Submit>
-                      Tilføj ikke relevant-regel
-                    </Submit>
-                  </ActionForm>
-                  <RuleTable rules={rules.filter((r) => r.bank_msg === null)} />
-                </section>
-              </>
-            )}
             {(pending || tab === "historik") && (
               <>
                 <div className="row">
@@ -477,10 +475,15 @@ export default async function Admin({
                     {q && <a href={`/admin?vis=${tab}`}>Nulstil</a>}
                   </form>
                   {pending ? (
-                    <ActionForm>
-                      {fields("retry")}
-                      <Submit>Prøv alle afregninger igen</Submit>
-                    </ActionForm>
+                    <div className="row">
+                      <RulesDialog open={showRules} href={url()}>
+                        {showRules && <RuleManagement rules={rules} />}
+                      </RulesDialog>
+                      <ActionForm>
+                        {fields("retry")}
+                        <Submit>Prøv alle afregninger igen</Submit>
+                      </ActionForm>
+                    </div>
                   ) : (
                     <ActionForm id="send">
                       {fields("send")}
@@ -563,16 +566,15 @@ export default async function Admin({
                           <a className="button" href={`${url()}&bilag=${t.id}`}>
                             Vis bilag
                           </a>
-                        ) : t.kind === "ignored" && t.matched_rule ? (
-                          <small>Ikke relevant</small>
                         ) : t.kind === "ignored" ? (
-                          <ActionForm>
-                            {fields("restore", t.id)}
-                            <small>Ikke relevant </small>
-                            <Submit>
-                              Genåbn
-                            </Submit>
-                          </ActionForm>
+                          t.matched_rule ? (
+                            <button type="button" className="unavailable-voucher" disabled>Ingen bilag</button>
+                          ) : (
+                            <ActionForm>
+                              {fields("restore", t.id)}
+                              <Submit>Genåbn</Submit>
+                            </ActionForm>
+                          )
                         ) : (
                           <a
                             className="button"

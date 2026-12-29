@@ -240,6 +240,11 @@ button:disabled {
   opacity: 0.5;
   cursor: progress;
 }
+button.unavailable-voucher:disabled {
+  cursor: default;
+  background: var(--bg);
+  color: var(--fg);
+}
 button.quiet {
   min-width: 0;
   border-color: var(--line);
@@ -327,32 +332,6 @@ section {
   padding-left: 0;
   text-align: left;
 }
-.rules-table {
-  margin-top: 24px;
-  overflow-x: auto;
-}
-.rules-table table {
-  width: 100%;
-  border-collapse: collapse;
-  font-variant-numeric: tabular-nums;
-}
-.rules-table :is(th, td) {
-  padding: 10px 16px;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-}
-.rules-table thead th {
-  font-weight: 500;
-  color: var(--muted);
-}
-.rules-table th:first-child {
-  width: 45%;
-  min-width: 10rem;
-  padding-left: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .skat-csv-table :is(th, td),
 .skat-cpr-table :is(th, td):not(:first-child) {
   white-space: nowrap;
@@ -430,16 +409,6 @@ section {
   background: transparent;
   color: inherit;
   font: inherit;
-}
-.rules-table tbody th {
-  font-weight: 400;
-}
-.rules-table :is(th, td):nth-last-child(3),
-.rules-table :is(th, td):last-child {
-  text-align: right;
-}
-.rules-table :is(th, td):last-child {
-  padding-right: 0;
 }
 select {
   max-width: 100%;
@@ -633,26 +602,38 @@ select:not([multiple]):not([size]) {
 .gavebrev-form :is(input:not([type="hidden"]), select) {
   width: 100%;
 }
-:is(.transfer-table, .skat-table) {
+:is(.transfer-table, .skat-table, .rules-table) {
   margin: 20px 0 24px;
   overflow-x: auto;
 }
-:is(.transfer-table, .skat-table) table {
+:is(.transfer-table, .skat-table, .rules-table) table {
   width: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
-:is(.transfer-table, .skat-table) :is(th, td) {
+:is(.transfer-table, .skat-table, .rules-table) :is(th, td) {
   padding: 4px 16px 4px 0;
   text-align: left;
   font-weight: 400;
 }
-:is(.transfer-table, .skat-table) thead th {
+:is(.transfer-table, .skat-table, .rules-table) thead th {
   padding-bottom: 12px;
   color: var(--muted);
 }
-.skat-table :is(th, td):last-child {
+:is(.skat-table, .rules-table) :is(th, td):last-child {
   padding-inline-end: 0;
+}
+.rules-table th:first-child {
+  width: 45%;
+  min-width: 8rem;
+  overflow-wrap: anywhere;
+}
+.rules-table :is(th, td):not(:first-child) {
+  white-space: nowrap;
+}
+.rules-table :is(th, td):nth-last-child(3),
+.rules-table :is(th, td):last-child {
+  text-align: right;
 }
 .transfer-table th[scope="rowgroup"] {
   padding: 16px 0 0;
@@ -674,10 +655,15 @@ select:not([multiple]):not([size]) {
   align-items: center;
   gap: 4px 12px;
 }
-.transfer-button {
+.transfer-button,
+.rules-table button {
   padding: 3px 12px;
   font-size: 14px;
   white-space: nowrap;
+}
+.rules-table button {
+  min-width: 0;
+  border-color: var(--line);
 }
 .transfer-button:disabled {
   cursor: not-allowed;
@@ -726,7 +712,7 @@ article details form {
   border-top: 0;
 }
 .amount {
-  margin-left: auto;
+  margin-inline-start: auto;
   text-align: right;
   font-size: 22px;
 }
@@ -907,6 +893,20 @@ article .bank-match-form {
   background: var(--panel);
   color: var(--fg);
   text-align: left;
+}
+.rules-dialog {
+  width: min(60rem, calc(100% - 32px));
+}
+.rules-dialog section {
+  margin-bottom: 24px;
+}
+.rules-dialog form.row input[type="text"] {
+  width: auto;
+}
+.rules-dialog .toast {
+  position: sticky;
+  bottom: 0;
+  margin-inline-start: auto;
 }
 .admin-dialog::backdrop {
   background: rgb(0 0 0 / 70%);
