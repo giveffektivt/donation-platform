@@ -242,5 +242,13 @@ export async function mergeSkatDonor(db: PoolClient, id: string, targetId: strin
   for (const table of ["donation", "gavebrev", "gavebrev_checkin", "survey"]) {
     await db.query(`update ${table} set donor_id = $2 where donor_id = $1`, pair);
   }
+  await db.query(`update donor target set
+      name = case when nullif(btrim(target.name), '') is null and btrim(source.name) <> '' then source.name else target.name end,
+      address = case when nullif(btrim(target.address), '') is null and btrim(source.address) <> '' then source.address else target.address end,
+      postcode = case when nullif(btrim(target.postcode), '') is null and btrim(source.postcode) <> '' then source.postcode else target.postcode end,
+      city = case when nullif(btrim(target.city), '') is null and btrim(source.city) <> '' then source.city else target.city end,
+      country = case when nullif(btrim(target.country), '') is null and btrim(source.country) <> '' then source.country else target.country end,
+      birthday = coalesce(target.birthday, source.birthday)
+    from donor source where source.id = $1 and target.id = $2`, pair);
   await db.query("delete from donor where id = $1", [id]);
 }

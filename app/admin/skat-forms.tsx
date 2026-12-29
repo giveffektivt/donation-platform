@@ -60,7 +60,7 @@ export function ReviewCpr({ id, email, tin, suggestions }: {
             </select>
           </label>
           <div className="reconciliation-actions">
-            <Submit>Læg donorprofiler sammen</Submit>
+            <Submit primary>Læg donorprofiler sammen</Submit>
           </div>
         </ActionForm>}
         <ActionForm className={hasSuggestions ? "skat-cpr-manual" : undefined} onSuccess={close}>
@@ -78,7 +78,7 @@ export function ReviewCpr({ id, email, tin, suggestions }: {
           </label>
           <div className="reconciliation-actions">
             <button type="button" onClick={close}>Annuller</button>
-            <Submit primary>Gem CPR-nummer</Submit>
+            <Submit primary={!hasSuggestions}>Gem CPR-nummer</Submit>
           </div>
         </ActionForm>
       </dialog>

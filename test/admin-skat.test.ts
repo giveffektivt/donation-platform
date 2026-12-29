@@ -111,7 +111,7 @@ test("manual CPR correction validates the new number and preserves the existing 
   expect((await adminSkat(db)).invalid).toEqual([]);
 });
 
-test("CPR suggestions allow four wrong digits but require the same email, and merging preserves reported income", async () => {
+test("CPR suggestions allow four wrong digits but require the same email, and merging preserves reported income and donor details", async () => {
   const db = await client;
   const { year } = await adminSkat(db);
   const email = "donor@example.org";
@@ -137,7 +137,17 @@ test("CPR suggestions allow four wrong digits but require the same email, and me
   expect(unchanged.rows).toEqual([{ donor_id: wrong.donor_id }, { donor_id: wrong.donor_id }]);
   await db.query(`update gavebrev_checkin set income_inferred = null where donor_id = $1 and year = $2`, [right.donor_id, year]);
 
+  await db.query(`update donor set name = 'Test Donor', address = 'Testvej 1', postcode = '8000', city = 'Aarhus',
+    country = 'DK', birthday = '2001-01-01' where id = $1`, [wrong.donor_id]);
+  await db.query(`update donor set name = 'Target Donor', address = '  ', postcode = '' where id = $1`, [right.donor_id]);
+
   await mergeSkatDonor(db, wrong.donor_id, right.donor_id);
+  const profiles = await db.query(`select id, name, email, tin, address, postcode, city, country, birthday::text
+    from donor where id in ($1, $2)`, [wrong.donor_id, right.donor_id]);
+  expect(profiles.rows).toEqual([{
+    id: right.donor_id, name: "Target Donor", email, tin: "010101-1232",
+    address: "Testvej 1", postcode: "8000", city: "Aarhus", country: "DK", birthday: "2001-01-01",
+  }]);
   const after = await adminSkat(db);
   expect(after.invalid).toEqual([]);
   expect(after.income.some((donor) => donor.missing_estimate)).toBe(false);
