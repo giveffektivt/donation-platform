@@ -3,10 +3,9 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
 FROM base AS deps
-RUN apk add --no-cache git
 RUN corepack enable && corepack prepare yarn@1.22.22 --activate
-COPY package.json yarn.lock ./
-RUN yarn install --frozen-lockfile --non-interactive
+COPY package.json yarn.lock .yarnrc ./
+RUN yarn install --frozen-lockfile --non-interactive --ignore-scripts
 
 FROM base AS builder
 RUN corepack enable && corepack prepare yarn@1.22.22 --activate

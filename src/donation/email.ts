@@ -1,5 +1,3 @@
-import { addYears, differenceInDays, startOfYear } from "date-fns";
-import { EmailParams, MailerSend, Recipient } from "mailersend";
 import { getLargeDonationBcc } from "./receipt-bcc";
 import {
   type BankTransferInfo,
@@ -15,9 +13,50 @@ import {
   setDonationEmailed,
 } from "src";
 
-const mailerSend = new MailerSend({
-  apiKey: process.env.MAILERSEND_API_KEY,
-});
+type TemplateEmail = {
+  to: string;
+  bcc?: string;
+  templateId: string;
+  data: Record<string, unknown>;
+};
+
+async function sendTemplateEmail({ to, bcc, templateId, data }: TemplateEmail) {
+  if (!process.env.MAILERSEND_API_KEY) {
+    throw new Error("MAILERSEND_API_KEY is not defined");
+  }
+  const response = await fetch("https://api.mailersend.com/v1/email", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.MAILERSEND_API_KEY}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      to: [{ email: to }],
+      ...(bcc ? { bcc: [{ email: bcc }] } : {}),
+      template_id: templateId,
+      personalization: [{ email: to, data }],
+    }),
+    signal: AbortSignal.timeout(15_000),
+    redirect: "error",
+    cache: "no-store",
+  });
+  const text = await response.text();
+  let body: unknown = text || undefined;
+  try {
+    body = text ? JSON.parse(text) : undefined;
+  } catch {}
+  return { statusCode: response.status, body };
+}
+
+export function daysUntilNextYear(now = new Date()) {
+  const year = now.getFullYear();
+  const days =
+    (Date.UTC(year + 1, 0, 1) - Date.UTC(year, now.getMonth(), now.getDate())) /
+    86_400_000;
+  const midnight = new Date(year, now.getMonth(), now.getDate());
+  return now.getTime() > midnight.getTime() ? days - 1 : days;
+}
 
 export async function sendNewEmails() {
   await dbExecuteInTransaction(async (db) => {
@@ -79,44 +118,31 @@ export async function sendReceiptEmail(
 ) {
   const is_membership =
     donation.earmarks.length === 1 &&
-    donation.earmarks[0].recipient ===
-      DonationRecipient.Medlemskab;
+    donation.earmarks[0].recipient === DonationRecipient.Medlemskab;
   const distribution = buildDonationEmailDistribution(donation);
 
-  const days_until_next_year = differenceInDays(
-    startOfYear(addYears(new Date(), 1)),
-    new Date(),
-  );
+  const days_until_next_year = daysUntilNextYear();
 
-  const emailParams = new EmailParams()
-    .setTo([new Recipient(donation.email)])
-    .setTemplateId(process.env.MAILERSEND_TEMPLATE_RECEIPT)
-    .setPersonalization([
-      {
-        email: donation.email,
-        data: {
-          subject_prefix:
-            process.env.VERCEL_ENV === "production" ? "" : "DEV: ",
-          donation_id: donation.id,
-          is_membership,
-          distribution,
-          suggest_membership: donation.suggest_membership,
+  const result = await sendTemplateEmail({
+    to: donation.email,
+    bcc: getLargeDonationBcc(donation),
+    templateId: process.env.MAILERSEND_TEMPLATE_RECEIPT,
+    data: {
+      subject_prefix: process.env.VERCEL_ENV === "production" ? "" : "DEV: ",
+      donation_id: donation.id,
+      is_membership,
+      distribution,
+      suggest_membership: donation.suggest_membership,
 
-          amount: donation.amount.toLocaleString("da-DK"),
-          frequency: donation.frequency,
-          tax_deductible: donation.tax_deductible,
-          bank_account: getBankAccount(),
-          bank_msg: bank?.msg ?? null,
-          referral_code: donation.referral_code,
-          days_until_next_year,
-        },
-      },
-    ]);
-
-  const bcc = getLargeDonationBcc(donation);
-  if (bcc) emailParams.setBcc([new Recipient(bcc)]);
-
-  const result = await mailerSend.email.send(emailParams);
+      amount: donation.amount.toLocaleString("da-DK"),
+      frequency: donation.frequency,
+      tax_deductible: donation.tax_deductible,
+      bank_account: getBankAccount(),
+      bank_msg: bank?.msg ?? null,
+      referral_code: donation.referral_code,
+      days_until_next_year,
+    },
+  });
   if (result.statusCode !== 202) {
     throw new Error(`Failed to send email: ${JSON.stringify(result)}`);
   }
@@ -137,33 +163,19 @@ export async function sendFailedRecurringDonationEmail(
   donor_name?: string,
   payment_link?: string,
 ) {
-  const emailParams = new EmailParams()
-    .setTo([new Recipient(email)])
-    .setTemplateId(process.env.MAILERSEND_TEMPLATE_PAYMENT_EXPIRED)
-    .setPersonalization([
-      {
-        email,
-        data: {
-          subject_prefix:
-            process.env.VERCEL_ENV === "production" ? "" : "DEV: ",
-          amount: amount.toLocaleString("da-DK"),
-          name: donor_name ?? null,
-          recipient: getDonationEarmarkLabel(recipient),
-          payment_link: payment_link ?? null,
-        },
-      },
-    ]);
-
-  if (
-    process.env.BCC_FAILED_RECURRING_DONATION_EMAIL &&
-    process.env.BCC_FAILED_RECURRING_DONATION_EMAIL !== email
-  ) {
-    emailParams.setBcc([
-      new Recipient(process.env.BCC_FAILED_RECURRING_DONATION_EMAIL),
-    ]);
-  }
-
-  const result = await mailerSend.email.send(emailParams);
+  const bcc = process.env.BCC_FAILED_RECURRING_DONATION_EMAIL;
+  const result = await sendTemplateEmail({
+    to: email,
+    bcc: bcc && bcc !== email ? bcc : undefined,
+    templateId: process.env.MAILERSEND_TEMPLATE_PAYMENT_EXPIRED,
+    data: {
+      subject_prefix: process.env.VERCEL_ENV === "production" ? "" : "DEV: ",
+      amount: amount.toLocaleString("da-DK"),
+      name: donor_name ?? null,
+      recipient: getDonationEarmarkLabel(recipient),
+      payment_link: payment_link ?? null,
+    },
+  });
   if (result.statusCode !== 202) {
     throw new Error(`Failed to send email: ${JSON.stringify(result)}`);
   }

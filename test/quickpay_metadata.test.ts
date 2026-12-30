@@ -158,6 +158,24 @@ test("stores metadata from a payment webhook even without a status change", asyn
   expect(setChargeQuickpayMetadata).toHaveBeenCalledWith(db, "c-test", 456);
 });
 
+test("ignores production payments made with test cards", async () => {
+  vi.stubEnv("VERCEL_ENV", "production");
+
+  await quickpayHandleChange(db, {
+    id: 456,
+    order_id: "c-test",
+    type: "Payment",
+    state: "processed",
+    accepted: true,
+    acquirer: "clearhaus",
+    test_mode: true,
+    operations: [{ id: 1, type: "capture", qp_status_code: "20000", aq_status_msg: "Approved", qp_status_msg: "Approved" }],
+  });
+
+  expect(setChargeQuickpayMetadata).not.toHaveBeenCalled();
+  expect(setChargeStatusByShortId).not.toHaveBeenCalled();
+});
+
 function handleRecurringFailure(aq_status_msg: string | null, qp_status_msg: string) {
   return quickpayHandleChange(db, {
     id: 456,

@@ -71,6 +71,13 @@ async function handleSubscription(db: PoolClient, change: QuickpayChange) {
 
 /** Add gateway response to a charge */
 async function handleCharge(db: PoolClient, change: QuickpayChange) {
+  if (process.env.VERCEL_ENV === "production" && change.test_mode) {
+    await logError(
+      `Quickpay payment ${change.order_id} was paid using test card, ignoring.`,
+    );
+    return;
+  }
+
   await setChargeQuickpayMetadata(db, change.order_id, change.id);
   const [status, msg] = getChargeStatusFromOperations(change);
   if (status) {

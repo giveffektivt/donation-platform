@@ -1,6 +1,6 @@
-import { render } from "@react-email/render";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { escapeHtml } from "src/admin/editable-markdown";
 import { buildNorwegianCauseAreaDistribution } from "src/helpers/norway-shim";
 import { companyAddressLines, type DanishCompany } from "./cvr";
 import { renderReceiptPdf } from "./pdf";
@@ -93,28 +93,7 @@ export async function renderCompanyReceipt(
   const closing = "Venlig hilsen,";
   const sender = "Ulrik Johnsen";
   const role = "Direktør i Giv Effektivt";
-  const html = await render(
-    <html lang="da">
-      <body
-        style={{
-          fontFamily: '"Open Sans", Arial, sans-serif',
-          fontSize: 15,
-          lineHeight: "20px",
-          color: "#111",
-        }}
-      >
-        <p>{greeting}</p>
-        <p>{message}</p>
-        <p>
-          {closing}
-          <br />
-          {sender}
-          <br />
-          {role}
-        </p>
-      </body>
-    </html>,
-  );
+  const html = `<!DOCTYPE html><html lang="da"><body style="font-family:&quot;Open Sans&quot;, Arial, sans-serif;font-size:15px;line-height:20px;color:#111"><p>${escapeHtml(greeting)}</p><p>${escapeHtml(message)}</p><p>${[closing, sender, role].map(escapeHtml).join("<br/>")}</p></body></html>`;
   const logo = await readFile(
     path.join(process.cwd(), "src/company-receipts/logo.png"),
   );

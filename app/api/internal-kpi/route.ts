@@ -4,16 +4,14 @@ import {
   getIgnoredRenewals,
   getValueLostAnalysis,
   logError,
+  hasBearerToken,
 } from "src";
 
 export async function GET(req: Request) {
   let db = null;
 
   try {
-    if (
-      req.headers.get("Authorization") !==
-      `Bearer ${process.env.INTERNAL_KPI_KEY}`
-    ) {
+    if (!hasBearerToken(req, process.env.INTERNAL_KPI_KEY)) {
       await logError("api/internal-kpi: Unauthorized");
       return Response.json({ message: "Unauthorized" }, { status: 401 });
     }

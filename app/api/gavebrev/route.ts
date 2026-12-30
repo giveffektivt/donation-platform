@@ -6,6 +6,7 @@ import {
   logRequestError,
   stopGavebrev,
   updateGavebrevStatus,
+  hasBearerToken,
 } from "src";
 import { z } from "zod";
 
@@ -46,14 +47,7 @@ const PayloadStopSchema = z.object({
 });
 
 function authorize(req: Request): boolean {
-  if (!process.env.GAVEBREV_API_KEY) {
-    throw new Error("GAVEBREV_API_KEY is not defined");
-  }
-
-  return (
-    req.headers.get("Authorization") ===
-    `Bearer ${process.env.GAVEBREV_API_KEY}`
-  );
+  return hasBearerToken(req, process.env.GAVEBREV_API_KEY);
 }
 
 export async function GET(req: Request) {

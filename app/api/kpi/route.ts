@@ -84,6 +84,10 @@ async function getCachedKpiResponse(
     promise: getKpiResponse(from, to, useDaily),
   };
 
+  for (const [oldKey, old] of responseCache) {
+    if (old.expiresAt !== 0 && old.expiresAt <= now)
+      responseCache.delete(oldKey);
+  }
   responseCache.set(key, entry);
 
   void entry.promise

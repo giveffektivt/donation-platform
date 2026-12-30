@@ -1,6 +1,6 @@
 \restrict dbmate
 
--- Dumped from database version 17.12 (Debian 17.12-1.pgdg13+1)
+-- Dumped from database version 17.2
 -- Dumped by pg_dump version 18.7
 
 SET statement_timeout = 0;

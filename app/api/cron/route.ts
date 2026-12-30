@@ -2,6 +2,7 @@ import {
   autoRenewFailedRecurringDonations,
   charge,
   logError,
+  hasBearerToken,
   sendNewEmails,
 } from "src";
 import { fillMissingTransferHistoryRates } from "src/admin/transfer-history-rates";
@@ -10,13 +11,7 @@ import { dbExecuteInTransaction } from "src/db/client";
 
 export async function POST(req: Request) {
   try {
-    if (!process.env.CRON_API_KEY) {
-      throw new Error("CRON_API_KEY is not defined");
-    }
-
-    if (
-      req.headers.get("Authorization") !== `Bearer ${process.env.CRON_API_KEY}`
-    ) {
+    if (!hasBearerToken(req, process.env.CRON_API_KEY)) {
       return Response.json({ message: "Unauthorized" }, { status: 401 });
     }
 

@@ -1,7 +1,7 @@
-import crypto from "node:crypto";
 import {
   dbClient,
   dbRelease,
+  hasValidHmacSha256,
   logRequestError,
   PaymentGateway,
   quickpayHandleChange,
@@ -22,19 +22,12 @@ export async function POST(req: Request) {
     const body = await req.text();
 
     // Validate that the request comes from Quickpay
-    const donationHash = crypto
-      .createHmac("sha256", process.env.QUICKPAY_DONATION_PRIVATE_KEY)
-      .update(body)
-      .digest("hex");
-
-    const membershipHash = crypto
-      .createHmac("sha256", process.env.QUICKPAY_MEMBERSHIP_PRIVATE_KEY)
-      .update(body)
-      .digest("hex");
-
-    const bodyHash = req.headers.get("Quickpay-Checksum-Sha256");
-
-    if (bodyHash !== donationHash && bodyHash !== membershipHash) {
+    if (
+      !hasValidHmacSha256(body, req.headers.get("Quickpay-Checksum-Sha256"), [
+        process.env.QUICKPAY_DONATION_PRIVATE_KEY,
+        process.env.QUICKPAY_MEMBERSHIP_PRIVATE_KEY,
+      ])
+    ) {
       throw new Error("Quickpay callback has invalid signature");
     }
 

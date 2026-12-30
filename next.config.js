@@ -6,7 +6,14 @@ const receiptAssets = [
 
 module.exports = {
 	output: "standalone",
-	experimental: { serverActions: { bodySizeLimit: "12mb" } },
+	poweredByHeader: false,
+	agentRules: false,
+	images: { unoptimized: true },
+	experimental: {
+		serverActions: { bodySizeLimit: "12mb" },
+		proxyClientMaxBodySize: "12mb",
+		agentUpgrade: false,
+	},
 	serverExternalPackages: ["nodemailer", "pdfkit"],
 	outputFileTracingIncludes: {
 		"/admin/**": receiptAssets,

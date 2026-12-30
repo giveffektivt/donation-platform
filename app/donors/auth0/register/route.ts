@@ -1,15 +1,8 @@
-import { logError } from "src";
+import { logError, hasBearerToken } from "src";
 
 export async function POST(req: Request) {
   try {
-    if (!process.env.DONOR_ID_API_KEY) {
-      throw new Error("DONOR_ID_API_KEY is not defined");
-    }
-
-    if (
-      req.headers.get("Authorization") !==
-      `Bearer ${process.env.DONOR_ID_API_KEY}`
-    ) {
+    if (!hasBearerToken(req, process.env.DONOR_ID_API_KEY)) {
       return Response.json({ message: "Unauthorized" }, { status: 401 });
     }
 

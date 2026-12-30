@@ -4,6 +4,7 @@ import {
   insertFundraiser,
   logError,
   logRequestError,
+  hasBearerToken,
 } from "src";
 import { z } from "zod";
 
@@ -23,14 +24,7 @@ export async function POST(req: Request) {
   let db = null;
   let payload: unknown;
   try {
-    if (!process.env.FUNDRAISER_API_KEY) {
-      throw new Error("FUNDRAISER_API_KEY is not defined");
-    }
-
-    if (
-      req.headers.get("Authorization") !==
-      `Bearer ${process.env.FUNDRAISER_API_KEY}`
-    ) {
+    if (!hasBearerToken(req, process.env.FUNDRAISER_API_KEY)) {
       await logError("POST api/fundraiser: Unauthorized");
       return Response.json({ message: "Unauthorized" }, { status: 401 });
     }

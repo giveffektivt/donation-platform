@@ -1,16 +1,9 @@
-import { dbExecuteInTransaction, logError } from "src";
+import { dbExecuteInTransaction, logError, hasBearerToken } from "src";
 import { sendFailedRecurringDonationEmails } from "src/donation/failed";
 
 export async function POST(req: Request) {
   try {
-    if (!process.env.FAILED_RECURRING_DONATIONS_API_KEY) {
-      throw new Error("FAILED_RECURRING_DONATIONS_API_KEY is not defined");
-    }
-
-    if (
-      req.headers.get("Authorization") !==
-      `Bearer ${process.env.FAILED_RECURRING_DONATIONS_API_KEY}`
-    ) {
+    if (!hasBearerToken(req, process.env.FAILED_RECURRING_DONATIONS_API_KEY)) {
       await logError("api/failed-recurring-donations: Unauthorized");
       return Response.json({ message: "Unauthorized" }, { status: 401 });
     }
