@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import type {
   Kpi,
+  TransferOverview,
   TransferredDistribution,
   TimeDistribution,
   PendingDistribution,
@@ -21,7 +22,7 @@ export async function getPendingByReceipt(
 
 export async function getTransferOverview(
   client: PoolClient,
-): Promise<TransferredDistribution[]> {
+): Promise<TransferOverview[]> {
   return (await client.query("select * from transfer_overview")).rows;
 }
 

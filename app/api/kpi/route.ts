@@ -13,6 +13,7 @@ import {
   type Kpi,
   type PendingDistribution,
   type TimeDistribution,
+  type TransferOverview,
   type TransferredDistribution,
 } from "src";
 
@@ -25,7 +26,7 @@ type KpiResponse = {
   pending_received: HumanFriendlyEarmark<PendingDistribution>[];
   pending_not_received: HumanFriendlyEarmark<PendingDistribution>[];
   transferred: TransferredDistribution[];
-  transfer_overview: HumanFriendlyEarmark<TransferredDistribution>[];
+  transfer_overview: HumanFriendlyEarmark<TransferOverview>[];
   collected: TimeDistribution[];
 };
 
@@ -130,7 +131,7 @@ async function getKpiResponse(
       transferred,
       transfer_overview: withHumanFriendlyEarmarks(
         transfer_overview,
-        getDonationRecipientPath,
+        (earmarks) => earmarks.map(getDonationRecipientPath).join(", "),
       ),
       collected,
     };
@@ -139,9 +140,9 @@ async function getKpiResponse(
   }
 }
 
-function withHumanFriendlyEarmarks<T extends { earmark: string }>(
+function withHumanFriendlyEarmarks<T extends { earmark: unknown }>(
   items: T[],
-  formatEarmark: (earmark: string) => string,
+  formatEarmark: (earmark: T["earmark"]) => string,
 ): HumanFriendlyEarmark<T>[] {
   return items.map(({ earmark, ...item }) => ({
     ...item,

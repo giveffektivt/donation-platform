@@ -237,3 +237,36 @@ test("Scheduled ECB rates fill reconciled gaps without replacing transfer rates"
     dbRelease(db);
   }
 });
+
+test("The public transfer overview merges a payout per recipient and unit, while monthly results keep the earmark split", async () => {
+  const db = await dbClient();
+  try {
+    await dbBeginTransaction(db);
+    const { rows: [donation] } = await db.query(`select id from register_donation(
+      p_amount => 1000, p_frequency => 'once', p_gateway => 'Bank transfer', p_method => 'Bank transfer', p_tax_deductible => false,
+      p_earmarks => '[{"recipient":"smart-fordeling-global","amount":600},{"recipient":"a-vitamin","amount":400}]'::jsonb, p_email => $1
+    )`, [`overview-${randomUUID()}@example.com`]);
+    const { rows: [charge] } = await db.query("insert into charge (donation_id, status) values ($1, 'charged') returning id", [donation.id]);
+    const { rows: [bank] } = await db.query(`insert into bank_transaction
+      (booked, value_date, description, amount, balance, occurrence, kind, matched_at)
+      values ('2025-04-04', '2025-04-04', 'HKI payout', -1000, 0, 1, 'bank', now()) returning id`);
+    const { rows: [smart, direct] } = await db.query(`insert into transfer
+      (recipient, earmark, unit, created_at, exchange_rate, unit_cost_external, unit_cost_conversion, bank_transaction_id) values
+      ('Helen Keller International', 'smart-fordeling-global', 'A-vitamin', '2025-04-01', 5, 2, 1, $1),
+      ('Helen Keller International', 'a-vitamin', 'A-vitamin', '2025-04-02', 4, 2, 1, $1) returning id`, [bank.id]);
+    await db.query(`insert into charge_transfer (charge_id, transfer_id, donation_id, earmark, amount)
+      values ($1, $2, $4, 'smart-fordeling-global', 600), ($1, $3, $4, 'a-vitamin', 400)`, [charge.id, smart.id, direct.id, donation.id]);
+
+    const { rows: overview } = await db.query(`select id, earmark, total_dkk, total_usd, unit_impact, exchange_rate, sent_at::text, message_internal
+      from transfer_overview where recipient = 'Helen Keller International'`);
+    expect(overview).toEqual([{ id: direct.id, earmark: ["a-vitamin", "smart-fordeling-global"], total_dkk: 1000, total_usd: 220,
+      unit_impact: 110, exchange_rate: null, sent_at: "2025-04-04", message_internal: "HKI payout" }]);
+    const { rows: results } = await db.query(`select earmark, total_dkk, unit_impact from results_monthly_outputs
+      where recipient = 'Helen Keller International' order by total_dkk desc`);
+    expect(results).toEqual([{ earmark: "smart-fordeling-global", total_dkk: 600, unit_impact: 60 },
+      { earmark: "a-vitamin", total_dkk: 400, unit_impact: 50 }]);
+  } finally {
+    await dbRollbackTransaction(db);
+    dbRelease(db);
+  }
+});

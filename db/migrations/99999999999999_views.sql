@@ -46,6 +46,7 @@ schedule_memberships_charges,
 time_distribution_daily,
 time_distribution_monthly,
 transfer_overview,
+transfer_overview_allocations,
 transfer_pending,
 transferred_distribution,
 value_lost_analysis cascade;
@@ -1547,29 +1548,20 @@ select
     on ignored_renewals to reader_contact;
 
 --------------------------------------
-create view transfer_overview as
+create view transfer_overview_allocations as
 select
-    t.id,
+    t.id as transfer_id,
     t.earmark,
-    case
-        when t.created_at > now() then 'Forventet: '
-        else ''
-    end || t.recipient as recipient,
+    t.recipient,
     t.unit,
-    round(sum(amount))::numeric as total_dkk,
-    round(sum(amount) / max(t.exchange_rate))::numeric as total_usd,
-    round(max(t.unit_cost_external), 2) as unit_cost_external,
-    round(max(t.unit_cost_conversion), 2) as unit_cost_conversion,
-    round(max(t.unit_cost_external) / max(t.unit_cost_conversion) * max(t.exchange_rate), 2) as unit_cost_dkk,
-    round(sum(amount) / max(t.exchange_rate) / (max(t.unit_cost_external) / max(t.unit_cost_conversion)), 1) as unit_impact,
-    round(max(t.life_cost_external), 2) as life_cost_external,
-    round(max(t.life_cost_external) * max(t.exchange_rate), 2) as life_cost_dkk,
-    round(sum(amount) / max(t.exchange_rate) / max(t.life_cost_external), 1) as life_impact,
-    max(c.created_at) as computed_at,
-    case
-        when t.created_at > now() then 'Næste overførsel'
-        else to_char(t.created_at, 'yyyy-mm-dd')
-    end as transferred_at
+    t.created_at,
+    t.bank_transaction_id,
+    t.exchange_rate,
+    t.unit_cost_external,
+    t.unit_cost_conversion,
+    t.life_cost_external,
+    cdt.amount,
+    c.created_at as charged_at
 from
     charge_earmark_allocations cdt
     join charge c on c.id = cdt.charge_id
@@ -1579,15 +1571,118 @@ from
         and cdt.earmark = t.earmark
         and cdt.earmark <> 'andet'
         and t.created_at > now()
-    )
-group by
-    t.id,
-    t.earmark,
-    t.recipient,
-    t.created_at
+    );
+
+create view transfer_overview as
+with allocations as (
+    select
+        a.*,
+        coalesce('bank:' || b.id, 'registered:' || a.created_at::date) as posting,
+        b.booked,
+        b.description,
+        h.unit_gw,
+        h.message_recipient,
+        h.effectiveness_status,
+        h.receipt_on,
+        h.receipt,
+        h.allocation_receipt,
+        h.report,
+        h.geography,
+        h.unit_cost_notes,
+        h.life_cost_notes
+    from
+        transfer_overview_allocations a
+        left join bank_transaction b on b.id = a.bank_transaction_id
+        and b.matched_at is not null
+        left join transfer_history_member m on m.transfer_id = a.transfer_id
+        left join transfer_history h on h.id = m.history_id
+),
+grouped as (
+    select
+        (array_agg(transfer_id order by created_at desc, transfer_id))[1] as id,
+        array_agg(distinct earmark::text order by earmark::text) as earmark,
+        recipient,
+        unit,
+        max(created_at) as created_at,
+        sum(amount) as total_dkk,
+        case when bool_and(exchange_rate > 0) then sum(amount / exchange_rate) end as total_usd,
+        case when min(exchange_rate) = max(exchange_rate) then min(exchange_rate) end as exchange_rate,
+        case when min(unit_cost_external) = max(unit_cost_external) then min(unit_cost_external) end as unit_cost_external,
+        case when min(unit_cost_conversion) = max(unit_cost_conversion) then min(unit_cost_conversion) end as unit_cost_conversion,
+        case when min(life_cost_external) = max(life_cost_external) then min(life_cost_external) end as life_cost_external,
+        case
+            when bool_and(exchange_rate > 0 and unit_cost_external > 0 and unit_cost_conversion > 0)
+            then sum(amount / exchange_rate / (unit_cost_external / unit_cost_conversion))
+        end as unit_impact,
+        case
+            when bool_and(exchange_rate > 0 and unit_cost_external > 0)
+            then sum(amount / exchange_rate / unit_cost_external)
+        end as unit_impact_gw,
+        case
+            when bool_and(exchange_rate > 0 and life_cost_external > 0)
+            then sum(amount / exchange_rate / life_cost_external)
+        end as life_impact,
+        max(charged_at) as computed_at,
+        max(booked) as sent_at,
+        max(description) as message_internal,
+        string_agg(distinct unit_gw, ' / ') as unit_gw,
+        string_agg(distinct message_recipient, ' · ') as message_recipient,
+        string_agg(distinct effectiveness_status, E'\n\n') as effectiveness_status,
+        min(receipt_on) as receipt_on,
+        string_agg(distinct receipt, E'\n\n') as receipt,
+        string_agg(distinct allocation_receipt, E'\n\n') as allocation_receipt,
+        string_agg(distinct report, E'\n\n') as report,
+        string_agg(distinct geography, E'\n\n') as geography,
+        string_agg(distinct unit_cost_notes, E'\n\n') as unit_cost_notes,
+        string_agg(distinct life_cost_notes, E'\n\n') as life_cost_notes
+    from
+        allocations
+    group by
+        posting,
+        recipient,
+        unit
+)
+select
+    id,
+    earmark,
+    case
+        when created_at > now() then 'Forventet: '
+        else ''
+    end || recipient as recipient,
+    unit,
+    round(total_dkk)::numeric as total_dkk,
+    round(total_usd)::numeric as total_usd,
+    round(unit_cost_external, 2) as unit_cost_external,
+    round(unit_cost_conversion, 2) as unit_cost_conversion,
+    round(unit_cost_external / unit_cost_conversion * exchange_rate, 2) as unit_cost_dkk,
+    round(unit_impact, 1) as unit_impact,
+    round(life_cost_external, 2) as life_cost_external,
+    round(life_cost_external * exchange_rate, 2) as life_cost_dkk,
+    round(life_impact, 1) as life_impact,
+    computed_at,
+    case
+        when created_at > now() then 'Næste overførsel'
+        else to_char(created_at, 'yyyy-mm-dd')
+    end as transferred_at,
+    unit_gw,
+    round(unit_impact_gw, 1) as unit_impact_gw,
+    exchange_rate,
+    sent_at,
+    message_recipient,
+    message_internal,
+    effectiveness_status,
+    receipt_on,
+    receipt,
+    allocation_receipt,
+    report,
+    geography,
+    unit_cost_notes,
+    life_cost_notes
+from
+    grouped
 order by
-    t.created_at,
-    sum(amount) desc;
+    created_at,
+    total_dkk desc;
 
 grant
 select
@@ -1596,16 +1691,28 @@ select
 --------------------------------------
 create view results_monthly_outputs as
 select
-    total_dkk,
+    round(sum(amount)) as total_dkk,
     earmark,
-    transferred_at,
+    case
+        when created_at > now() then 'Næste overførsel'
+        else to_char(created_at, 'yyyy-mm-dd')
+    end as transferred_at,
     unit,
-    unit_impact,
-    recipient
+    round(sum(amount) / max(exchange_rate) / (max(unit_cost_external) / max(unit_cost_conversion)), 1) as unit_impact,
+    case
+        when created_at > now() then 'Forventet: '
+        else ''
+    end || recipient as recipient
 from
-    transfer_overview
+    transfer_overview_allocations
 where
     earmark not in ('drift', 'medlemskab')
+group by
+    transfer_id,
+    earmark,
+    recipient,
+    unit,
+    created_at
 union all
 select
     round(sum(amount)) as total_dkk,

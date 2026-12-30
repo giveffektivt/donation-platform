@@ -3943,26 +3943,25 @@ CREATE VIEW giveffektivt.renew_donations_to_email AS
 
 
 --
--- Name: transfer_overview; Type: VIEW; Schema: giveffektivt; Owner: -
+-- Name: transfer_overview_allocations; Type: VIEW; Schema: giveffektivt; Owner: -
 --
 
-CREATE VIEW giveffektivt.transfer_overview AS
-SELECT
-    NULL::uuid AS id,
-    NULL::giveffektivt.donation_recipient AS earmark,
-    NULL::text AS recipient,
-    NULL::text AS unit,
-    NULL::numeric AS total_dkk,
-    NULL::numeric AS total_usd,
-    NULL::numeric AS unit_cost_external,
-    NULL::numeric AS unit_cost_conversion,
-    NULL::numeric AS unit_cost_dkk,
-    NULL::numeric AS unit_impact,
-    NULL::numeric AS life_cost_external,
-    NULL::numeric AS life_cost_dkk,
-    NULL::numeric AS life_impact,
-    NULL::timestamp with time zone AS computed_at,
-    NULL::text AS transferred_at;
+CREATE VIEW giveffektivt.transfer_overview_allocations AS
+ SELECT t.id AS transfer_id,
+    t.earmark,
+    t.recipient,
+    t.unit,
+    t.created_at,
+    t.bank_transaction_id,
+    t.exchange_rate,
+    t.unit_cost_external,
+    t.unit_cost_conversion,
+    t.life_cost_external,
+    cdt.amount,
+    c.created_at AS charged_at
+   FROM ((giveffektivt.charge_earmark_allocations cdt
+     JOIN giveffektivt.charge c ON ((c.id = cdt.charge_id)))
+     JOIN giveffektivt.transfer t ON (((cdt.transfer_id = t.id) OR ((cdt.transfer_id IS NULL) AND (cdt.earmark = t.earmark) AND (cdt.earmark <> 'andet'::giveffektivt.donation_recipient) AND (t.created_at > now())))));
 
 
 --
@@ -3970,14 +3969,22 @@ SELECT
 --
 
 CREATE VIEW giveffektivt.results_monthly_outputs AS
- SELECT transfer_overview.total_dkk,
-    transfer_overview.earmark,
-    transfer_overview.transferred_at,
-    transfer_overview.unit,
-    transfer_overview.unit_impact,
-    transfer_overview.recipient
-   FROM giveffektivt.transfer_overview
-  WHERE (transfer_overview.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient]))
+ SELECT round(sum(transfer_overview_allocations.amount)) AS total_dkk,
+    transfer_overview_allocations.earmark,
+        CASE
+            WHEN (transfer_overview_allocations.created_at > now()) THEN 'Næste overførsel'::text
+            ELSE to_char(transfer_overview_allocations.created_at, 'yyyy-mm-dd'::text)
+        END AS transferred_at,
+    transfer_overview_allocations.unit,
+    round(((sum(transfer_overview_allocations.amount) / max(transfer_overview_allocations.exchange_rate)) / (max(transfer_overview_allocations.unit_cost_external) / max(transfer_overview_allocations.unit_cost_conversion))), 1) AS unit_impact,
+    (
+        CASE
+            WHEN (transfer_overview_allocations.created_at > now()) THEN 'Forventet: '::text
+            ELSE ''::text
+        END || transfer_overview_allocations.recipient) AS recipient
+   FROM giveffektivt.transfer_overview_allocations
+  WHERE (transfer_overview_allocations.earmark <> ALL (ARRAY['drift'::giveffektivt.donation_recipient, 'medlemskab'::giveffektivt.donation_recipient]))
+  GROUP BY transfer_overview_allocations.transfer_id, transfer_overview_allocations.earmark, transfer_overview_allocations.recipient, transfer_overview_allocations.unit, transfer_overview_allocations.created_at
 UNION ALL
  SELECT round(sum(charged_donations_by_transfer_internal.amount)) AS total_dkk,
     charged_donations_by_transfer_internal.earmark,
@@ -5065,6 +5072,150 @@ CREATE TABLE giveffektivt.transfer_history_member (
 
 
 --
+-- Name: transfer_overview; Type: VIEW; Schema: giveffektivt; Owner: -
+--
+
+CREATE VIEW giveffektivt.transfer_overview AS
+ WITH allocations AS (
+         SELECT a.transfer_id,
+            a.earmark,
+            a.recipient,
+            a.unit,
+            a.created_at,
+            a.bank_transaction_id,
+            a.exchange_rate,
+            a.unit_cost_external,
+            a.unit_cost_conversion,
+            a.life_cost_external,
+            a.amount,
+            a.charged_at,
+            COALESCE(('bank:'::text || b.id), ('registered:'::text || (a.created_at)::date)) AS posting,
+            b.booked,
+            b.description,
+            h.unit_gw,
+            h.message_recipient,
+            h.effectiveness_status,
+            h.receipt_on,
+            h.receipt,
+            h.allocation_receipt,
+            h.report,
+            h.geography,
+            h.unit_cost_notes,
+            h.life_cost_notes
+           FROM (((giveffektivt.transfer_overview_allocations a
+             LEFT JOIN giveffektivt.bank_transaction b ON (((b.id = a.bank_transaction_id) AND (b.matched_at IS NOT NULL))))
+             LEFT JOIN giveffektivt.transfer_history_member m ON ((m.transfer_id = a.transfer_id)))
+             LEFT JOIN giveffektivt.transfer_history h ON ((h.id = m.history_id)))
+        ), grouped AS (
+         SELECT (array_agg(allocations.transfer_id ORDER BY allocations.created_at DESC, allocations.transfer_id))[1] AS id,
+            array_agg(DISTINCT (allocations.earmark)::text ORDER BY (allocations.earmark)::text) AS earmark,
+            allocations.recipient,
+            allocations.unit,
+            max(allocations.created_at) AS created_at,
+            sum(allocations.amount) AS total_dkk,
+                CASE
+                    WHEN bool_and((allocations.exchange_rate > (0)::numeric)) THEN sum((allocations.amount / allocations.exchange_rate))
+                    ELSE NULL::numeric
+                END AS total_usd,
+                CASE
+                    WHEN (min(allocations.exchange_rate) = max(allocations.exchange_rate)) THEN min(allocations.exchange_rate)
+                    ELSE NULL::numeric
+                END AS exchange_rate,
+                CASE
+                    WHEN (min(allocations.unit_cost_external) = max(allocations.unit_cost_external)) THEN min(allocations.unit_cost_external)
+                    ELSE NULL::numeric
+                END AS unit_cost_external,
+                CASE
+                    WHEN (min(allocations.unit_cost_conversion) = max(allocations.unit_cost_conversion)) THEN min(allocations.unit_cost_conversion)
+                    ELSE NULL::numeric
+                END AS unit_cost_conversion,
+                CASE
+                    WHEN (min(allocations.life_cost_external) = max(allocations.life_cost_external)) THEN min(allocations.life_cost_external)
+                    ELSE NULL::numeric
+                END AS life_cost_external,
+                CASE
+                    WHEN bool_and(((allocations.exchange_rate > (0)::numeric) AND (allocations.unit_cost_external > (0)::numeric) AND (allocations.unit_cost_conversion > (0)::numeric))) THEN sum(((allocations.amount / allocations.exchange_rate) / (allocations.unit_cost_external / allocations.unit_cost_conversion)))
+                    ELSE NULL::numeric
+                END AS unit_impact,
+                CASE
+                    WHEN bool_and(((allocations.exchange_rate > (0)::numeric) AND (allocations.unit_cost_external > (0)::numeric))) THEN sum(((allocations.amount / allocations.exchange_rate) / allocations.unit_cost_external))
+                    ELSE NULL::numeric
+                END AS unit_impact_gw,
+                CASE
+                    WHEN bool_and(((allocations.exchange_rate > (0)::numeric) AND (allocations.life_cost_external > (0)::numeric))) THEN sum(((allocations.amount / allocations.exchange_rate) / allocations.life_cost_external))
+                    ELSE NULL::numeric
+                END AS life_impact,
+            max(allocations.charged_at) AS computed_at,
+            max(allocations.booked) AS sent_at,
+            max(allocations.description) AS message_internal,
+            string_agg(DISTINCT allocations.unit_gw, ' / '::text) AS unit_gw,
+            string_agg(DISTINCT allocations.message_recipient, ' · '::text) AS message_recipient,
+            string_agg(DISTINCT allocations.effectiveness_status, '
+
+'::text) AS effectiveness_status,
+            min(allocations.receipt_on) AS receipt_on,
+            string_agg(DISTINCT allocations.receipt, '
+
+'::text) AS receipt,
+            string_agg(DISTINCT allocations.allocation_receipt, '
+
+'::text) AS allocation_receipt,
+            string_agg(DISTINCT allocations.report, '
+
+'::text) AS report,
+            string_agg(DISTINCT allocations.geography, '
+
+'::text) AS geography,
+            string_agg(DISTINCT allocations.unit_cost_notes, '
+
+'::text) AS unit_cost_notes,
+            string_agg(DISTINCT allocations.life_cost_notes, '
+
+'::text) AS life_cost_notes
+           FROM allocations
+          GROUP BY allocations.posting, allocations.recipient, allocations.unit
+        )
+ SELECT id,
+    earmark,
+    (
+        CASE
+            WHEN (created_at > now()) THEN 'Forventet: '::text
+            ELSE ''::text
+        END || recipient) AS recipient,
+    unit,
+    round(total_dkk) AS total_dkk,
+    round(total_usd) AS total_usd,
+    round(unit_cost_external, 2) AS unit_cost_external,
+    round(unit_cost_conversion, 2) AS unit_cost_conversion,
+    round(((unit_cost_external / unit_cost_conversion) * exchange_rate), 2) AS unit_cost_dkk,
+    round(unit_impact, 1) AS unit_impact,
+    round(life_cost_external, 2) AS life_cost_external,
+    round((life_cost_external * exchange_rate), 2) AS life_cost_dkk,
+    round(life_impact, 1) AS life_impact,
+    computed_at,
+        CASE
+            WHEN (created_at > now()) THEN 'Næste overførsel'::text
+            ELSE to_char(created_at, 'yyyy-mm-dd'::text)
+        END AS transferred_at,
+    unit_gw,
+    round(unit_impact_gw, 1) AS unit_impact_gw,
+    exchange_rate,
+    sent_at,
+    message_recipient,
+    message_internal,
+    effectiveness_status,
+    receipt_on,
+    receipt,
+    allocation_receipt,
+    report,
+    geography,
+    unit_cost_notes,
+    life_cost_notes
+   FROM grouped
+  ORDER BY created_at, (round(total_dkk)) DESC;
+
+
+--
 -- Name: transferred_distribution; Type: VIEW; Schema: giveffektivt; Owner: -
 --
 
@@ -5613,40 +5764,6 @@ CREATE INDEX transfer_bank_transaction ON giveffektivt.transfer USING btree (ban
 --
 
 CREATE INDEX transfer_history_member_history_id_idx ON giveffektivt.transfer_history_member USING btree (history_id);
-
-
---
--- Name: transfer_overview _RETURN; Type: RULE; Schema: giveffektivt; Owner: -
---
-
-CREATE OR REPLACE VIEW giveffektivt.transfer_overview AS
- SELECT t.id,
-    t.earmark,
-    (
-        CASE
-            WHEN (t.created_at > now()) THEN 'Forventet: '::text
-            ELSE ''::text
-        END || t.recipient) AS recipient,
-    t.unit,
-    round(sum(cdt.amount)) AS total_dkk,
-    round((sum(cdt.amount) / max(t.exchange_rate))) AS total_usd,
-    round(max(t.unit_cost_external), 2) AS unit_cost_external,
-    round(max(t.unit_cost_conversion), 2) AS unit_cost_conversion,
-    round(((max(t.unit_cost_external) / max(t.unit_cost_conversion)) * max(t.exchange_rate)), 2) AS unit_cost_dkk,
-    round(((sum(cdt.amount) / max(t.exchange_rate)) / (max(t.unit_cost_external) / max(t.unit_cost_conversion))), 1) AS unit_impact,
-    round(max(t.life_cost_external), 2) AS life_cost_external,
-    round((max(t.life_cost_external) * max(t.exchange_rate)), 2) AS life_cost_dkk,
-    round(((sum(cdt.amount) / max(t.exchange_rate)) / max(t.life_cost_external)), 1) AS life_impact,
-    max(c.created_at) AS computed_at,
-        CASE
-            WHEN (t.created_at > now()) THEN 'Næste overførsel'::text
-            ELSE to_char(t.created_at, 'yyyy-mm-dd'::text)
-        END AS transferred_at
-   FROM ((giveffektivt.charge_earmark_allocations cdt
-     JOIN giveffektivt.charge c ON ((c.id = cdt.charge_id)))
-     JOIN giveffektivt.transfer t ON (((cdt.transfer_id = t.id) OR ((cdt.transfer_id IS NULL) AND (cdt.earmark = t.earmark) AND (cdt.earmark <> 'andet'::giveffektivt.donation_recipient) AND (t.created_at > now())))))
-  GROUP BY t.id, t.earmark, t.recipient, t.created_at
-  ORDER BY t.created_at, (sum(cdt.amount)) DESC;
 
 
 --

@@ -48,6 +48,10 @@ export type TransferredDistribution = {
   transferred_at: string;
 };
 
+export type TransferOverview = Omit<TransferredDistribution, "earmark"> & {
+  earmark: DonationRecipient[];
+};
+
 type DonationSize = "small" | "medium" | "large" | "major";
 type PaymentMethodBucket = "card" | "mobilepay" | "bank";
 type PaymentMethodSizeMetric =
