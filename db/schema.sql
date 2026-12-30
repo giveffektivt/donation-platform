@@ -1558,7 +1558,10 @@ CREATE TABLE giveffektivt.admin_passkey (
     public_key bytea NOT NULL,
     counter bigint NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT admin_passkey_counter_check CHECK ((counter >= 0))
+    name text,
+    last_used_at timestamp with time zone,
+    CONSTRAINT admin_passkey_counter_check CHECK ((counter >= 0)),
+    CONSTRAINT admin_passkey_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 80)))
 );
 
 
@@ -6239,4 +6242,5 @@ INSERT INTO giveffektivt.schema_migrations (version) VALUES
     ('20261228144036'),
     ('20261229154622'),
     ('20261229180039'),
+    ('20261230101924'),
     ('99999999999999');

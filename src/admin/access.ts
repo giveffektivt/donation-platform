@@ -35,18 +35,33 @@ async function currentTokenHash() {
   if (token && /^[A-Za-z0-9_-]{43}$/.test(token)) return adminTokenHash(token);
 }
 
+export type AdminSession = {
+  subject: string;
+  credentialId: string;
+  tokenHash: Buffer;
+};
+
+export async function findAdminSession(db: PoolClient, tokenHash: Buffer) {
+  const { rows } = await db.query<{ subject: string; credential_id: string }>(
+    `select subject, credential_id from admin_passkey_session
+     join admin_passkey on id = credential_id
+     where token_hash = $1 and expires_at > now()`,
+    [tokenHash],
+  );
+  const session = rows[0];
+  if (session) {
+    return {
+      subject: session.subject,
+      credentialId: session.credential_id,
+      tokenHash,
+    };
+  }
+}
+
 export async function readAdminSession() {
-  const token = await currentTokenHash();
-  if (!token) return;
-  return dbExecuteInTransaction(async (db) => {
-    const { rows } = await db.query<{ subject: string }>(
-      `select subject from admin_passkey_session
-       join admin_passkey on id = credential_id
-       where token_hash = $1 and expires_at > now()`,
-      [token],
-    );
-    return rows[0]?.subject;
-  });
+  const tokenHash = await currentTokenHash();
+  if (tokenHash)
+    return dbExecuteInTransaction((db) => findAdminSession(db, tokenHash));
 }
 
 export async function clearAdminSession(base: string) {

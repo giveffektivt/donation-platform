@@ -8,6 +8,7 @@ import {
   adminSessionCookie,
   clearAdminSession,
   readAdminSession,
+  type AdminSession,
 } from "./access";
 
 const flow = "admin-login";
@@ -78,12 +79,16 @@ export async function requirePendingAdmin() {
   return login;
 }
 export async function requireAdminPasskeyPage() {
-  if (allowed(await readAdminSession())) redirect("/admin");
+  if (allowed((await readAdminSession())?.subject)) redirect("/admin");
   return requirePendingAdmin();
 }
-export async function requireAdmin() {
-  if (allowed(await readAdminSession())) return;
+export async function requireAdminSession(): Promise<AdminSession> {
+  const session = await readAdminSession();
+  if (session && allowed(session.subject)) return session;
   redirect((await pendingAdmin()) ? adminAccessPath : "/admin/login");
+}
+export async function requireAdmin() {
+  await requireAdminSession();
 }
 export async function completeAdminLogin({
   token,

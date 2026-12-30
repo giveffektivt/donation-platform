@@ -117,27 +117,26 @@ export function PasskeyForm({
           <p role="status">Venter på din adgangsnøgle…</p>
         )
       ) : (
-        <p>
-          Du har endnu ingen adgangsnøgle. Bed en administrator om en
-          registreringskode.
-        </p>
+        <>
+          <p>
+            Du har endnu ingen adgangsnøgle. Bed en administrator om en
+            registreringskode til din første adgangsnøgle.
+          </p>
+          <form className="row" method="post" onSubmit={register}>
+            <label htmlFor="enrollment-code">Registreringskode</label>
+            <input
+              id="enrollment-code"
+              name="code"
+              type="password"
+              autoComplete="off"
+              required
+            />
+            <button type="submit" className="button" disabled={busy}>
+              Registrer
+            </button>
+          </form>
+        </>
       )}
-      <details open={!canSignIn}>
-        <summary>Registrer en adgangsnøgle</summary>
-        <form className="row" method="post" onSubmit={register}>
-          <label htmlFor="enrollment-code">Registreringskode</label>
-          <input
-            id="enrollment-code"
-            name="code"
-            type="password"
-            autoComplete="off"
-            required
-          />
-          <button type="submit" className="button" disabled={busy}>
-            Registrer
-          </button>
-        </form>
-      </details>
     </>
   );
 }

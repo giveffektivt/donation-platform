@@ -158,6 +158,53 @@ header a:hover {
 header nav a:hover {
   border-bottom-color: var(--muted);
 }
+.profile-menu {
+  position: relative;
+}
+.profile-menu summary {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--fg);
+  list-style: none;
+}
+.profile-menu summary::-webkit-details-marker {
+  display: none;
+}
+.profile-menu summary:hover,
+.profile-menu[open] summary {
+  background: var(--panel);
+  border-color: var(--muted);
+}
+.profile-menu-options {
+  position: absolute;
+  z-index: 3;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  white-space: nowrap;
+}
+.profile-menu-options :is(a, button) {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.profile-menu-options :is(a, button):hover {
+  background: var(--bg);
+}
 strong,
 b {
   font-weight: 500;
@@ -328,6 +375,58 @@ section {
 }
 .columns section {
   margin-bottom: 0;
+}
+.passkey-page h1 {
+  margin: clamp(24px, 4vw, 40px) 0 24px;
+}
+.passkey-list {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  justify-content: start;
+  max-width: 38rem;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.passkey-list > li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.passkey-info,
+.passkey-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.passkey-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.passkey-info strong {
+  min-width: 0;
+}
+.passkey-current {
+  margin-inline-end: 6px;
+  vertical-align: -0.125em;
+  color: var(--green);
+}
+.passkey-actions {
+  gap: 8px;
+}
+.passkey-list button {
+  min-width: 0;
+  padding: 4px 14px;
+}
+.passkey-add {
+  margin-top: 24px;
+}
+.passkey-add small {
+  display: block;
+  margin-top: 6px;
 }
 .annual-fees {
   overflow-x: auto;

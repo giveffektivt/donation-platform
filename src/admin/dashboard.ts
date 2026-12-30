@@ -161,6 +161,15 @@ type OpenTransfer = {
   amount: number;
 };
 
+export async function outstandingBankTransactions(db: PoolClient) {
+  const { rows: [counts] } = await db.query<{ outstanding: number }>(
+    `select count(*)::int as outstanding from bank_transaction
+     where matched_at is null and kind <> 'ignored'
+       and exists (select from bank_transaction where kind <> 'external')`,
+  );
+  return counts;
+}
+
 export async function dashboard(
   db: PoolClient,
   tab: string,
@@ -169,13 +178,9 @@ export async function dashboard(
   detail: string,
   includeRules = false,
 ) {
-  const {
-    rows: [budget],
-  } = await db.query(tab === "skat"
-    ? `select count(*)::int as outstanding from bank_transaction
-       where matched_at is null and kind <> 'ignored'
-         and exists (select from bank_transaction where kind <> 'external')`
-    : `select *,booked::text as day from bank_budget`);
+  const budget = tab === "skat"
+    ? await outstandingBankTransactions(db)
+    : (await db.query(`select *,booked::text as day from bank_budget`)).rows[0];
   const data = detail ? await voucher(db, detail) : null;
   const overview = tab === "oversigt" && !!budget;
   const expected = overview

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { adminTokenHash } from "src/admin/access";
-import { callback, completeAdminLogin, login, requireAdmin, requireAdminPasskeyPage, requirePendingAdmin } from "src/admin/auth";
+import { callback, completeAdminLogin, login, requireAdmin, requireAdminPasskeyPage, requireAdminSession, requirePendingAdmin } from "src/admin/auth";
 
 const { requestCookies, idToken, query } = vi.hoisted(() => ({
   requestCookies: new Map<string, { value: string }>(),
@@ -73,7 +73,7 @@ test("an allowed Auth0 callback opens only the passkey step, never admin access"
   await expect(requirePendingAdmin()).rejects.toThrow("/admin/login?prompt=login");
   await finishEmailLogin();
   await expect(requirePendingAdmin()).resolves.toMatchObject({ subject: idToken.sub });
-  await expect(requireAdmin()).rejects.toThrow(/^\/admin\/adgang$/);
+  await expect(requireAdminSession()).rejects.toThrow(/^\/admin\/adgang$/);
 
   vi.stubEnv("ADMIN_AUTH0_SUBJECTS", "auth0|someone-else");
   await expect(requirePendingAdmin()).rejects.toThrow("/admin/login?prompt=login");
@@ -101,12 +101,16 @@ test("a verified passkey lands in admin even if the passkey page is rendered aga
   const token = randomBytes(32).toString("base64url");
   const hash = adminTokenHash(token);
   query.mockImplementation(async (_sql: string, [lookup]: Buffer[]) => ({
-    rows: hash.equals(lookup) ? [{ subject: idToken.sub }] : [],
+    rows: hash.equals(lookup) ? [{ subject: idToken.sub, credential_id: "key-1" }] : [],
   }));
 
   await expect(completeAdminLogin({ token, maxAge: 86400 })).rejects.toThrow(/^\/admin$/);
   await expect(requireAdminPasskeyPage()).rejects.toThrow(/^\/admin$/);
-  await expect(requireAdmin()).resolves.toBeUndefined();
+  await expect(requireAdminSession()).resolves.toEqual({
+    subject: idToken.sub,
+    credentialId: "key-1",
+    tokenHash: hash,
+  });
 });
 
 test("pre-passkey cookies do not authorize a protected route after deployment", async () => {

@@ -5,9 +5,16 @@ import {
   verifyRegistrationResponse,
   type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
+  type WebAuthnCredential,
 } from "@simplewebauthn/server";
+import type { PoolClient } from "pg";
 import { dbExecuteInTransaction } from "src/db/client";
-import { adminTokenHash, createAdminSession } from "./access";
+import {
+  adminTokenHash,
+  createAdminSession,
+  findAdminSession,
+  type AdminSession,
+} from "./access";
 
 type Login = { subject: string; loginId: string };
 
@@ -89,13 +96,31 @@ export async function adminRegistrationOptions(
   const hash = adminTokenHash(enrollmentCode);
   const valid = await dbExecuteInTransaction(async (db) => {
     const { rows } = await db.query(
-      "select 1 from admin_passkey_enrollment where subject = $1 and token_hash = $2 and expires_at > now()",
+      `select 1 from admin_passkey_enrollment
+       where subject = $1 and token_hash = $2 and expires_at > now()
+         and not exists (select 1 from admin_passkey where subject = $1)`,
       [subject, hash],
     );
     return rows.length > 0;
   });
   if (!valid) return null;
-  const options = await generateRegistrationOptions({
+  const options = await registrationOptions(subject);
+  await saveChallenge(loginId, options.challenge, hash);
+  return options;
+}
+
+function managementChallengeId(session: AdminSession) {
+  return `manage:${session.tokenHash.toString("hex")}`;
+}
+
+export async function managedRegistrationOptions(session: AdminSession) {
+  const options = await registrationOptions(session.subject);
+  await saveChallenge(managementChallengeId(session), options.challenge, null);
+  return options;
+}
+
+async function registrationOptions(subject: string) {
+  return generateRegistrationOptions({
     rpName: "Giv Effektivt Administration",
     rpID: adminRelyingParty().rpID,
     userName: subject,
@@ -108,8 +133,53 @@ export async function adminRegistrationOptions(
     excludeCredentials: await credentials(subject),
     timeout: 120_000,
   });
-  await saveChallenge(loginId, options.challenge, hash);
-  return options;
+}
+
+async function verifiedCredential(
+  challenge: string,
+  response: RegistrationResponseJSON,
+) {
+  const { rpID, origin } = adminRelyingParty();
+  const result = await verifyRegistrationResponse({
+    response,
+    expectedChallenge: challenge,
+    expectedOrigin: origin,
+    expectedRPID: rpID,
+    requireUserVerification: true,
+  }).catch(() => null);
+  if (result?.verified) return result.registrationInfo.credential;
+}
+
+async function lockPasskeys(db: PoolClient, subject: string) {
+  await db.query(
+    "select pg_advisory_xact_lock(hashtext('admin_passkey'), hashtext($1))",
+    [subject],
+  );
+}
+
+async function withManagedPasskeys<T>(
+  session: AdminSession,
+  change: (db: PoolClient) => Promise<T>,
+) {
+  return dbExecuteInTransaction(async (db) => {
+    await lockPasskeys(db, session.subject);
+    const active = await findAdminSession(db, session.tokenHash);
+    if (active?.subject === session.subject) return change(db);
+  });
+}
+
+async function insertPasskey(
+  db: PoolClient,
+  subject: string,
+  { id, publicKey, counter }: WebAuthnCredential,
+  name: string | null,
+) {
+  const inserted = await db.query(
+    `insert into admin_passkey (id, subject, public_key, counter, name)
+     values ($1, $2, $3, $4, $5) on conflict (id) do nothing`,
+    [id, subject, Buffer.from(publicKey), counter, name],
+  );
+  return !!inserted.rowCount;
 }
 
 export async function registerAdminPasskey(
@@ -118,36 +188,113 @@ export async function registerAdminPasskey(
 ) {
   const challenge = await takeChallenge(loginId, true);
   if (!challenge?.enrollment_hash) return false;
-  const { rpID, origin } = adminRelyingParty();
-  const result = await verifyRegistrationResponse({
-    response,
-    expectedChallenge: challenge.challenge,
-    expectedOrigin: origin,
-    expectedRPID: rpID,
-    requireUserVerification: true,
-  }).catch(() => null);
-  if (!result?.verified || !result.registrationInfo) return false;
-  const { id, publicKey, counter } = result.registrationInfo.credential;
+  const credential = await verifiedCredential(challenge.challenge, response);
+  if (!credential) return false;
   return dbExecuteInTransaction(async (db) => {
+    await lockPasskeys(db, subject);
     const grant = await db.query(
-      "delete from admin_passkey_enrollment where subject = $1 and token_hash = $2 and expires_at > now() returning subject",
+      `delete from admin_passkey_enrollment
+       where subject = $1 and token_hash = $2 and expires_at > now()
+         and not exists (select 1 from admin_passkey where subject = $1)`,
       [subject, challenge.enrollment_hash],
     );
     if (!grant.rowCount) return false;
-    const inserted = await db.query(
-      "insert into admin_passkey (id, subject, public_key, counter) values ($1, $2, $3, $4) on conflict (id) do nothing",
-      [id, subject, Buffer.from(publicKey), counter],
-    );
-    return !!inserted.rowCount;
+    return insertPasskey(db, subject, credential, null);
   });
+}
+
+function passkeyName(value: string) {
+  if (typeof value !== "string") return null;
+  const name = value.trim();
+  return name.length > 0 && name.length <= 80 && !name.includes("\0")
+    ? name
+    : null;
+}
+
+export async function registerManagedPasskey(
+  session: AdminSession,
+  response: RegistrationResponseJSON,
+  value: string,
+) {
+  const name = passkeyName(value);
+  if (!name) return false;
+  const challenge = await takeChallenge(managementChallengeId(session), false);
+  if (!challenge) return false;
+  const credential = await verifiedCredential(challenge.challenge, response);
+  if (!credential) return false;
+  return (
+    (await withManagedPasskeys(session, (db) =>
+      insertPasskey(db, session.subject, credential, name),
+    )) ?? false
+  );
+}
+
+export async function listAdminPasskeys({ subject }: AdminSession) {
+  return dbExecuteInTransaction(async (db) => {
+    const { rows } = await db.query<{
+      id: string;
+      name: string | null;
+      last_used_at: Date | null;
+    }>(
+      `select id, name, last_used_at from admin_passkey
+       where subject = $1 order by created_at, id`,
+      [subject],
+    );
+    return rows;
+  });
+}
+
+export async function renameAdminPasskey(
+  session: AdminSession,
+  id: string,
+  value: string,
+) {
+  const name = passkeyName(value);
+  if (!name || !validCredentialId(id)) return false;
+  return (
+    (await withManagedPasskeys(session, async (db) => {
+      const result = await db.query(
+        "update admin_passkey set name = $3 where subject = $1 and id = $2",
+        [session.subject, id, name],
+      );
+      return !!result.rowCount;
+    })) ?? false
+  );
+}
+
+export async function removeAdminPasskey(session: AdminSession, id: string) {
+  if (!validCredentialId(id)) return "unavailable";
+  return (
+    (await withManagedPasskeys(session, async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        "select id from admin_passkey where subject = $1",
+        [session.subject],
+      );
+      if (!rows.some((key) => key.id === id)) return "unavailable";
+      if (rows.length === 1) return "last";
+      await db.query(
+        "delete from admin_passkey where subject = $1 and id = $2",
+        [session.subject, id],
+      );
+      return "removed";
+    })) ?? "unavailable"
+  );
+}
+
+function validCredentialId(id: string) {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 1366 &&
+    /^[A-Za-z0-9_-]+$/.test(id)
+  );
 }
 
 export async function authenticateAdminPasskey(
   { subject, loginId }: Login,
   response: AuthenticationResponseJSON,
 ) {
-  if (typeof response?.id !== "string" || response.id.length > 1366)
-    return null;
+  if (!validCredentialId(response?.id)) return null;
   const challenge = await takeChallenge(loginId, false);
   if (!challenge) return null;
   const { rpID, origin } = adminRelyingParty();
@@ -175,10 +322,10 @@ export async function authenticateAdminPasskey(
       },
     }).catch(() => null);
     if (!result?.verified) return null;
-    await db.query("update admin_passkey set counter = $1 where id = $2", [
-      result.authenticationInfo.newCounter,
-      key.id,
-    ]);
+    await db.query(
+      "update admin_passkey set counter = $1, last_used_at = clock_timestamp() where id = $2",
+      [result.authenticationInfo.newCounter, key.id],
+    );
     return createAdminSession(db, key.id);
   });
 }

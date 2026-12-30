@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { requireAdmin } from "src/admin/auth";
+import { requireAdminSession } from "src/admin/auth";
 import { dbExecuteInTransaction } from "src/db/client";
 import { dashboard, type BankRule } from "src/admin/dashboard";
 import { missingDeductionYear } from "src/admin/skat";
@@ -13,7 +13,8 @@ import {
 } from "src/admin/accounting";
 import { getDonationEarmarkLabel } from "src/donation/recipients";
 import { DonationRecipient } from "src/donation/types";
-import { signOut } from "./actions";
+import { AdminHeader, adminTabs as tabs } from "./admin-header";
+import { AdminPasskeys } from "./adgangsnoegler/admin-passkeys";
 import {
   ActionForm,
   IgnoreActions,
@@ -21,21 +22,12 @@ import {
   PickFields,
   Submit,
 } from "./submit";
-import { Logo } from "./logo";
 import { OutgoingTransfers } from "./outgoing-transfers";
 import { Gavebreve } from "./gavebrev";
 import { Skat } from "./skat";
 import { RulesDialog } from "./rules-dialog";
 
 export const maxDuration = 3600;
-const tabs = {
-  oversigt: "Oversigt",
-  afstem: "Afstem",
-  historik: "Posteringer",
-  overfoersler: "Overførsler",
-  gavebreve: "Gavebreve",
-  skat: "SKAT",
-};
 
 function RuleTable({
   rules,
@@ -153,8 +145,9 @@ export default async function Admin({
 }: {
   searchParams: Promise<Record<string, string>>;
 }) {
-  await requireAdmin();
+  const session = await requireAdminSession();
   const params = await searchParams;
+  if (params.vis === "adgangsnoegler") return <AdminPasskeys session={session} />;
   if (params.vis === "regler") redirect("/admin?vis=afstem&regler=1");
   const tab = Object.hasOwn(tabs, params.vis)
     ? (params.vis as keyof typeof tabs)
@@ -192,33 +185,11 @@ export default async function Admin({
   );
   return (
     <>
-      <header>
-        <div className="bar">
-          <a className="brand" href="/admin">
-            <Logo />
-          </a>
-          <nav>
-            {Object.entries(tabs).map(([key, title]) => (
-              <a
-                key={key}
-                aria-current={tab === key ? "page" : undefined}
-                href={`/admin?vis=${key}`}
-              >
-                {title}
-                {key === "afstem" && !!b?.outstanding && (
-                  <em>{b.outstanding}</em>
-                )}
-                {key === "skat" && deductionYear !== undefined && (
-                  <em>1</em>
-                )}
-              </a>
-            ))}
-          </nav>
-          <form action={signOut}>
-            <button className="quiet">Log ud</button>
-          </form>
-        </div>
-      </header>
+      <AdminHeader
+        current={tab}
+        outstanding={b?.outstanding}
+        missingDeduction={deductionYear !== undefined}
+      />
       <main>
         {params.besked && <p role="status">{params.besked}</p>}
         {params.fejl && <p role="alert">{params.fejl}</p>}
