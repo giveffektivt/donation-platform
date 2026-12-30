@@ -135,6 +135,7 @@ article > .row > form {
   color: var(--alert);
 }
 header nav a {
+  position: relative;
   border-block: 1px solid transparent;
   padding-block: 2px;
 }
@@ -161,17 +162,19 @@ strong,
 b {
   font-weight: 500;
 }
-em {
-  display: inline-block;
-  min-width: 22px;
-  margin-left: 8px;
-  padding: 0 7px;
+header nav a em {
+  position: absolute;
+  inset-block-start: -4px;
+  inset-inline-end: -9px;
+  min-width: 14px;
+  padding: 0 3px;
   border-radius: 20px;
   background: var(--green);
   color: var(--fg);
   font-style: normal;
-  font-size: 13px;
-  line-height: 22px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
   text-align: center;
 }
 h1,
@@ -249,14 +252,26 @@ button.quiet {
   min-width: 0;
   border-color: var(--line);
 }
-input:is([type="text"], [type="search"], [type="date"], [type="password"]) {
-  width: 280px;
+input:is(:not([type]), [type="text"], [type="search"], [type="date"], [type="datetime-local"], [type="time"], [type="password"], [type="number"], [type="email"], [type="tel"], [type="url"]),
+textarea,
+select {
   max-width: 100%;
-  padding: 8px 20px;
-  border: 1px solid var(--fg);
-  border-radius: 48px;
-  background: transparent;
+  min-width: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background-color: var(--bg);
+  color: var(--fg);
+  font: inherit;
   font-size: 16px;
+}
+input:is(:not([type]), [type="text"], [type="search"], [type="date"], [type="datetime-local"], [type="time"], [type="password"], [type="number"], [type="email"], [type="tel"], [type="url"]) {
+  width: 280px;
+}
+textarea {
+  min-height: 5.5em;
+  border-radius: 16px;
+  resize: vertical;
 }
 input::placeholder {
   color: var(--muted);
@@ -392,30 +407,10 @@ section {
 .skat-deduction {
   padding-block: 12px;
 }
-.skat-deduction-current {
-  font-size: 1.5rem;
-  font-variant-numeric: tabular-nums;
-}
 .skat-deduction input[type="number"] {
   width: 9rem;
   max-width: 100%;
   margin-inline-start: 8px;
-  padding: 8px 14px;
-  border: 1px solid var(--fg);
-  border-radius: 48px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-select {
-  max-width: 100%;
-  min-width: 0;
-  padding: 8px 20px;
-  border: 1px solid var(--fg);
-  border-radius: 48px;
-  background: var(--bg);
-  color: inherit;
-  font: inherit;
 }
 select:not([multiple]):not([size]) {
   appearance: none;
@@ -929,7 +924,7 @@ article .bank-match-form {
   margin: 0;
 }
 .admin-dialog-heading p {
-  margin-top: 4px;
+  margin-top: 10px;
   color: var(--muted);
   font-size: 15px;
 }
@@ -1064,6 +1059,169 @@ details pre {
 }
 .control > p.line strong {
   margin-right: 24px;
+}
+.transfer-detail-field {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  font-size: 16px;
+}
+.transfer-details-dialog {
+  width: min(60rem, calc(100% - 32px));
+}
+.past-transfer-table, .transfer-details-dialog {
+  --transfer-todo-bg: #3b2b13;
+  --transfer-todo-fg: #ffce75;
+}
+.past-transfer-table :is(th, td):first-child {
+  padding-inline-start: 8px;
+  white-space: nowrap;
+}
+.past-transfer-table :is(th, td):last-child {
+  padding-inline-end: 8px;
+}
+.past-transfer-unit,
+.past-transfer-usd,
+.past-transfer-bank-message {
+  display: block;
+  color: var(--muted);
+}
+.past-transfer-unit {
+  min-block-size: 1lh;
+}
+.past-transfer-bank-message {
+  max-inline-size: 30ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.past-transfer-table tbody :is(th, td):not(:last-child) {
+  vertical-align: top;
+}
+.past-transfer-table tr[data-todo] {
+  background-color: var(--transfer-todo-bg);
+}
+.transfer-detail-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.transfer-detail-field[data-todo] {
+  border-radius: 16px;
+  box-shadow: 0 0 0 5px var(--transfer-todo-bg);
+  background: var(--transfer-todo-bg);
+}
+.transfer-todo-button {
+  flex: none;
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+.transfer-todo-button[aria-pressed="true"] {
+  border-color: var(--transfer-todo-fg);
+  background: var(--transfer-todo-fg);
+  color: var(--bg);
+}
+.transfer-detail-form fieldset {
+  min-width: 0;
+  margin: 24px 0;
+  padding: clamp(12px, 2.5vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+}
+.transfer-detail-form legend {
+  padding: 0 8px;
+  font-family: "ESKlarheitKurrent", "ESKlarheitGrotesk", sans-serif;
+  font-size: 24px;
+}
+.transfer-detail-help {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 16px;
+}
+.transfer-detail-grid {
+  display: grid;
+  gap: 18px 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.transfer-detail-field :is(input, textarea) {
+  width: 100%;
+}
+.transfer-detail-field textarea {
+  display: block;
+}
+.transfer-markdown-editor {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+}
+.transfer-markdown-editor:focus-within {
+  border-color: var(--fg);
+}
+.transfer-markdown-editor textarea {
+  border: 0;
+  border-radius: 0;
+  outline-offset: -2px;
+  font-family: ui-monospace, monospace;
+}
+.transfer-markdown-content {
+  min-height: 5.5em;
+  padding: 8px 16px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  outline-offset: -2px;
+}
+.transfer-markdown-editor [hidden] {
+  display: none;
+}
+.transfer-markdown-content a {
+  color: var(--fg);
+  border-bottom: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.14em;
+}
+.transfer-markdown-link {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.transfer-markdown-link input {
+  flex: 1 1 9rem;
+  width: auto;
+}
+.transfer-markdown-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.transfer-markdown-tools button,
+.transfer-markdown-link :is(button, input) {
+  min-height: 29px;
+  padding: 3px 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.transfer-markdown-tools [aria-pressed="true"]:not(.markdown-mode) {
+  background: var(--fg);
+  color: var(--bg);
+}
+.transfer-markdown-tools .markdown-mode {
+  margin-left: auto;
+}
+@media (max-width: 750px) {
+  .transfer-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .toast {
   position: fixed;

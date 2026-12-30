@@ -118,15 +118,19 @@ export async function skatDraft(db: PoolClient, id?: string) {
     where ($1::uuid is null or id = $1)`, [id ?? null])).rows[0];
 }
 
+export async function missingDeductionYear(db: PoolClient) {
+  const { rows: [missing] } = await db.query<{ year: number }>(`
+    select y.year from (select extract(year from current_date)::int as year) y
+    left join max_tax_deduction m using (year) where m.value is null`);
+  return missing?.year;
+}
+
 export async function adminSkat(db: PoolClient) {
   const current = await currentGaveskema(db);
   const year = current.year;
   const draft = await skatDraft(db);
   const tax = draft ? undefined : await taxBatch(db, year);
-  const { rows: [deduction] } = await db.query<{ year: number; value: number | null }>(`
-    select y.year, m.value from (select extract(year from current_date)::int as year) y
-    left join max_tax_deduction m using (year)`);
-  return { year, draft, tax, deduction, gaveskema: await gaveskemaStatus(db, current),
+  return { year, draft, tax, gaveskema: await gaveskemaStatus(db, current),
     invalid: await invalidDonors(db), income: await incomeWarnings(db, year) };
 }
 

@@ -3,10 +3,15 @@ import { groupExpectedBalances } from "src/admin/expected-balances";
 import { isSmartTransfer, outgoingTransfers, transferEarmarkLabel } from "src/admin/transfers";
 import { dbExecuteInTransaction } from "src/db/client";
 import { DonationRecipient } from "src/donation/types";
+import { getTransferDetails } from "src/admin/transfer-history";
 import { TransferDestination, TransferRegistration } from "./submit";
+import { TransferDetailsEditor } from "./transfer-details";
 
 export async function OutgoingTransfers() {
-  const { templates, awaiting, today } = await dbExecuteInTransaction(outgoingTransfers);
+  const { templates, awaiting, today, details } = await dbExecuteInTransaction(async (db) => ({
+    ...await outgoingTransfers(db),
+    details: await getTransferDetails(db),
+  }));
   const groups = groupExpectedBalances(templates);
   const destinations = groups.flatMap(({ rows }) => rows.filter((t) => !isSmartTransfer(t.earmark)).map((t) => ({
     id: t.id,
@@ -16,26 +21,24 @@ export async function OutgoingTransfers() {
     .sort(([a], [b]) => a.localeCompare(b, "da-DK"));
   return (
     <>
-      <section className="purpose-balances">
+      {awaitingByRecipient.length > 0 && <section className="purpose-balances">
         <h2>Registrerede overførsler, der afventer afstemning</h2>
-        {!awaitingByRecipient.length ? <p>Ingen overførsler afventer afstemning.</p> : (
-          awaitingByRecipient.map(([recipient, transfers]) => (
-            <div key={recipient}>
-              <p className="line">
-                <span>{recipient}</span><strong>{kroner(transfers[0].recipient_total)}</strong>
-              </p>
-              <ul className="registered-transfer-list" role="list">
-                {transfers.map((t) => (
-                  <li className="line" key={t.id}>
-                    <span><time dateTime={t.day}>{danishDate(t.day)}</time> · {transferEarmarkLabel(t.earmark)}</span>
-                    <span>{kroner(t.amount)}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))
-        )}
-      </section>
+        {awaitingByRecipient.map(([recipient, transfers]) => (
+          <div key={recipient}>
+            <p className="line">
+              <span>{recipient}</span><strong>{kroner(transfers[0].recipient_total)}</strong>
+            </p>
+            <ul className="registered-transfer-list" role="list">
+              {transfers.map((t) => (
+                <li className="line" key={t.id}>
+                  <span><time dateTime={t.day}>{danishDate(t.day)}</time> · {transferEarmarkLabel(t.earmark)}</span>
+                  <span>{kroner(t.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </section>}
       {templates.length ? (
         <section className="purpose-balances">
           <h2>Forventede overførsler</h2>
@@ -96,6 +99,7 @@ export async function OutgoingTransfers() {
           <p>Der er ikke opsat nogen forventede overførsler.</p>
         </section>
       )}
+      <TransferDetailsEditor transfers={details} />
     </>
   );
 }

@@ -5014,6 +5014,57 @@ CREATE VIEW giveffektivt.time_distribution_monthly AS
 
 
 --
+-- Name: transfer_history; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.transfer_history (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    source_row integer,
+    exchange_rate numeric,
+    ecb_rate_on date,
+    unit_gw text,
+    unit_cost_notes text,
+    life_cost_notes text,
+    message_recipient text,
+    effectiveness_status text,
+    receipt_on date,
+    receipt text,
+    allocation_receipt text,
+    report text,
+    geography text,
+    todo_fields text[] DEFAULT '{}'::text[] NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT transfer_history_check CHECK (((ecb_rate_on IS NULL) OR (exchange_rate IS NOT NULL))),
+    CONSTRAINT transfer_history_exchange_rate_check CHECK ((exchange_rate > (0)::numeric)),
+    CONSTRAINT transfer_history_source_row_check CHECK ((source_row > 1))
+);
+
+
+--
+-- Name: transfer_history_ecb_rate; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.transfer_history_ecb_rate (
+    booked_on date NOT NULL,
+    observed_on date NOT NULL,
+    rate numeric NOT NULL,
+    CONSTRAINT transfer_history_ecb_rate_check CHECK (((observed_on >= (booked_on - 7)) AND (observed_on <= booked_on))),
+    CONSTRAINT transfer_history_ecb_rate_rate_check CHECK ((rate > (0)::numeric))
+);
+
+
+--
+-- Name: transfer_history_member; Type: TABLE; Schema: giveffektivt; Owner: -
+--
+
+CREATE TABLE giveffektivt.transfer_history_member (
+    transfer_id uuid NOT NULL,
+    history_id uuid NOT NULL
+);
+
+
+--
 -- Name: transferred_distribution; Type: VIEW; Schema: giveffektivt; Owner: -
 --
 
@@ -5413,6 +5464,38 @@ ALTER TABLE ONLY giveffektivt.survey
 
 
 --
+-- Name: transfer_history_ecb_rate transfer_history_ecb_rate_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.transfer_history_ecb_rate
+    ADD CONSTRAINT transfer_history_ecb_rate_pkey PRIMARY KEY (booked_on);
+
+
+--
+-- Name: transfer_history_member transfer_history_member_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.transfer_history_member
+    ADD CONSTRAINT transfer_history_member_pkey PRIMARY KEY (transfer_id);
+
+
+--
+-- Name: transfer_history transfer_history_pkey; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.transfer_history
+    ADD CONSTRAINT transfer_history_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: transfer_history transfer_history_source_row_key; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.transfer_history
+    ADD CONSTRAINT transfer_history_source_row_key UNIQUE (source_row);
+
+
+--
 -- Name: transfer transfer_id_earmark_uniq; Type: CONSTRAINT; Schema: giveffektivt; Owner: -
 --
 
@@ -5523,6 +5606,13 @@ CREATE INDEX provider_payout_amount ON giveffektivt.provider_payout USING btree 
 --
 
 CREATE INDEX transfer_bank_transaction ON giveffektivt.transfer USING btree (bank_transaction_id) WHERE (bank_transaction_id IS NOT NULL);
+
+
+--
+-- Name: transfer_history_member_history_id_idx; Type: INDEX; Schema: giveffektivt; Owner: -
+--
+
+CREATE INDEX transfer_history_member_history_id_idx ON giveffektivt.transfer_history_member USING btree (history_id);
 
 
 --
@@ -5686,6 +5776,13 @@ CREATE TRIGGER survey_update_timestamp BEFORE UPDATE ON giveffektivt.survey FOR 
 
 
 --
+-- Name: transfer_history transfer_history_update_timestamp; Type: TRIGGER; Schema: giveffektivt; Owner: -
+--
+
+CREATE TRIGGER transfer_history_update_timestamp BEFORE UPDATE ON giveffektivt.transfer_history FOR EACH ROW EXECUTE FUNCTION giveffektivt.trigger_update_timestamp();
+
+
+--
 -- Name: transfer transfers_update_timestamp; Type: TRIGGER; Schema: giveffektivt; Owner: -
 --
 
@@ -5781,6 +5878,13 @@ CREATE TRIGGER trigger_audit_log_skat_gaveskema AFTER INSERT OR DELETE OR UPDATE
 --
 
 CREATE TRIGGER trigger_audit_log_transfer AFTER INSERT OR DELETE OR UPDATE ON giveffektivt.transfer FOR EACH ROW EXECUTE FUNCTION giveffektivt.record_audit_log();
+
+
+--
+-- Name: transfer_history trigger_audit_log_transfer_history; Type: TRIGGER; Schema: giveffektivt; Owner: -
+--
+
+CREATE TRIGGER trigger_audit_log_transfer_history AFTER INSERT OR DELETE OR UPDATE ON giveffektivt.transfer_history FOR EACH ROW EXECUTE FUNCTION giveffektivt.record_audit_log();
 
 
 --
@@ -5885,6 +5989,22 @@ ALTER TABLE ONLY giveffektivt.survey
 
 ALTER TABLE ONLY giveffektivt.transfer
     ADD CONSTRAINT transfer_bank_transaction_id_fkey FOREIGN KEY (bank_transaction_id) REFERENCES giveffektivt.bank_transaction(id);
+
+
+--
+-- Name: transfer_history_member transfer_history_member_history_id_fkey; Type: FK CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.transfer_history_member
+    ADD CONSTRAINT transfer_history_member_history_id_fkey FOREIGN KEY (history_id) REFERENCES giveffektivt.transfer_history(id) ON DELETE CASCADE;
+
+
+--
+-- Name: transfer_history_member transfer_history_member_transfer_id_fkey; Type: FK CONSTRAINT; Schema: giveffektivt; Owner: -
+--
+
+ALTER TABLE ONLY giveffektivt.transfer_history_member
+    ADD CONSTRAINT transfer_history_member_transfer_id_fkey FOREIGN KEY (transfer_id) REFERENCES giveffektivt.transfer(id) ON DELETE RESTRICT;
 
 
 --
@@ -6001,4 +6121,5 @@ INSERT INTO giveffektivt.schema_migrations (version) VALUES
     ('20261227160727'),
     ('20261228144036'),
     ('20261229154622'),
+    ('20261229180039'),
     ('99999999999999');

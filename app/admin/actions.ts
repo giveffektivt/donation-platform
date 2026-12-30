@@ -20,6 +20,7 @@ import { reconcileProviders } from "src/admin/settlements";
 import { sendVouchers } from "src/admin/accounting";
 import { changeAdminGavebrevStatus, createAdminGavebrev, saveAdminGavebrevCheckin, saveAdminGavebrevTaxChoice, stopAdminGavebrev } from "src/admin/gavebrev";
 import { changeTransferDestination, previewOutgoingTransfer, registerOutgoingTransfer } from "src/admin/transfers";
+import { saveTransferDetails } from "src/admin/transfer-history";
 import { closeSkatExport, confirmGaveskema, correctSkatCpr, mergeSkatDonor, prepareSkatExport, saveMaxTaxDeduction } from "src/admin/skat";
 
 export async function signOut() {
@@ -164,6 +165,10 @@ export async function perform(form: FormData): Promise<Result> {
           registerOutgoingTransfer(db, id, field("version"), field("day"), field("amount")),
         );
         message = "Overførslen er registreret og afventer afstemning.";
+        break;
+      case "save_transfer_details":
+        await dbExecuteInTransaction((db) => saveTransferDetails(db, form));
+        message = "Oplysningerne er gemt.";
         break;
       case "match_transfer":
         await dbExecuteInTransaction((db) => matchTransfers(db, id, picked()));

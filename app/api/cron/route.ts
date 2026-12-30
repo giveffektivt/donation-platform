@@ -4,7 +4,9 @@ import {
   logError,
   sendNewEmails,
 } from "src";
+import { fillMissingTransferHistoryRates } from "src/admin/transfer-history-rates";
 import { sendCompanyChargeReceipts } from "src/company-receipts/send";
+import { dbExecuteInTransaction } from "src/db/client";
 
 export async function POST(req: Request) {
   try {
@@ -22,6 +24,7 @@ export async function POST(req: Request) {
     await sendNewEmails();
     await autoRenewFailedRecurringDonations();
     await sendCompanyChargeReceipts();
+    await fillMissingTransferHistoryRates(dbExecuteInTransaction).catch((err) => logError("Transfer history ECB rates:", err));
 
     return Response.json({ message: "OK" });
   } catch (err) {

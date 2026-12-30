@@ -1,5 +1,4 @@
 import { adminSkat, taxColumns } from "src/admin/skat";
-import { kroner } from "src/admin/accounting";
 import { dbExecuteInTransaction } from "src/db/client";
 import { ActionForm, Submit } from "./submit";
 import { ReviewCpr } from "./skat-forms";
@@ -13,8 +12,8 @@ function Fields({ action, values }: { action: string; values: Record<string, str
   </>;
 }
 
-export async function Skat() {
-  const { year, draft, tax, deduction, gaveskema, invalid, income } = await dbExecuteInTransaction(async (db) => {
+export async function Skat({ deductionYear }: { deductionYear: number | undefined }) {
+  const { year, draft, tax, gaveskema, invalid, income } = await dbExecuteInTransaction(async (db) => {
     await db.query("set transaction isolation level repeatable read");
     return adminSkat(db);
   });
@@ -34,6 +33,14 @@ export async function Skat() {
   return (
     <>
       <h1>SKAT</h1>
+      {deductionYear !== undefined && <section>
+        <h2>Fradragsgrænse for {deductionYear}</h2>
+        <ActionForm className="row skat-deduction">
+          <Fields action="max_tax_deduction" values={{ year: deductionYear }} />
+          <label>Beløb (kr.) <input type="number" name="value" required min={1} max={999999999} step={1} /></label>
+          <Submit>Gem</Submit>
+        </ActionForm>
+      </section>}
       {invalid.length > 0 && <section>
         <h2>Mulige fejl i CPR-numre</h2>
         <p className="skat-note">I sjældne tilfælde kan gyldige CPR-numre også blive vist her.</p>
@@ -103,17 +110,6 @@ export async function Skat() {
           <Submit primary>{previous ? "Bekræft indberetning af rettelser til Skattestyrelsen" : "Bekræft indberetning til Skattestyrelsen"}</Submit>
         </ActionForm>
       </section>}
-      <section>
-        <h2>Fradragsgrænse for {deduction.year}</h2>
-        <div className="row skat-deduction">
-          <strong className="skat-deduction-current">{deduction.value === null ? "Ikke registreret" : kroner(deduction.value)}</strong>
-          <ActionForm className="row" key={`${deduction.year}-${deduction.value}`}>
-            <Fields action="max_tax_deduction" values={{ year: deduction.year }} />
-            <label>Ny grænse (kr.) <input type="number" name="value" required min={1} max={999999999} step={1} defaultValue={deduction.value ?? undefined} /></label>
-            <Submit>Gem</Submit>
-          </ActionForm>
-        </div>
-      </section>
     </>
   );
 }

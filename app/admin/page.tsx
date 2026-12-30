@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { requireAdmin } from "src/admin/auth";
 import { dbExecuteInTransaction } from "src/db/client";
 import { dashboard, type BankRule } from "src/admin/dashboard";
+import { missingDeductionYear } from "src/admin/skat";
 import { groupExpectedBalances } from "src/admin/expected-balances";
 import { canIgnoreMatchingText, payoutDelay } from "src/admin/import";
 import {
@@ -176,7 +177,11 @@ export default async function Admin({
     expected,
     annualFees,
     checks,
-  } = await dbExecuteInTransaction((db) => dashboard(db, tab, page, q, detail, showRules));
+    deductionYear,
+  } = await dbExecuteInTransaction(async (db) => ({
+    ...(await dashboard(db, tab, page, q, detail, showRules)),
+    deductionYear: await missingDeductionYear(db),
+  }));
   const url = (side = page) =>
     `/admin?vis=${tab}&q=${encodeURIComponent(q)}&side=${side}`;
   const fields = (action: string, id?: string) => (
@@ -202,6 +207,9 @@ export default async function Admin({
                 {title}
                 {key === "afstem" && !!b?.outstanding && (
                   <em>{b.outstanding}</em>
+                )}
+                {key === "skat" && deductionYear !== undefined && (
+                  <em>1</em>
                 )}
               </a>
             ))}
@@ -300,7 +308,7 @@ export default async function Admin({
           </>
         ) : (
           <>
-            {tab === "gavebreve" ? <Gavebreve title={tabs[tab]} /> : tab === "skat" ? <Skat /> : <h1>{tabs[tab]}</h1>}
+            {tab === "gavebreve" ? <Gavebreve title={tabs[tab]} /> : tab === "skat" ? <Skat deductionYear={deductionYear} /> : <h1>{tabs[tab]}</h1>}
             {tab === "overfoersler" && <OutgoingTransfers />}
             {tab === "oversigt" && (
               <div className="columns">
