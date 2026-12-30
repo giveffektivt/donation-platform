@@ -48,9 +48,7 @@ export type TransferredDistribution = {
   transferred_at: string;
 };
 
-export type TransferOverview = Omit<TransferredDistribution, "earmark"> & {
-  earmark: DonationRecipient[];
-};
+export type TransferOverview = Omit<TransferredDistribution, "earmark">;
 
 type DonationSize = "small" | "medium" | "large" | "major";
 type PaymentMethodBucket = "card" | "mobilepay" | "bank";

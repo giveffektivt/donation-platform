@@ -1596,11 +1596,12 @@ with allocations as (
         and b.matched_at is not null
         left join transfer_history_member m on m.transfer_id = a.transfer_id
         left join transfer_history h on h.id = m.history_id
+    where
+        a.created_at <= now()
 ),
 grouped as (
     select
         (array_agg(transfer_id order by created_at desc, transfer_id))[1] as id,
-        array_agg(distinct earmark::text order by earmark::text) as earmark,
         recipient,
         unit,
         max(created_at) as created_at,
@@ -1644,11 +1645,7 @@ grouped as (
 )
 select
     id,
-    earmark,
-    case
-        when created_at > now() then 'Forventet: '
-        else ''
-    end || recipient as recipient,
+    recipient::text as recipient,
     unit,
     round(total_dkk)::numeric as total_dkk,
     round(total_usd)::numeric as total_usd,
@@ -1660,10 +1657,7 @@ select
     round(life_cost_external * exchange_rate, 2) as life_cost_dkk,
     round(life_impact, 1) as life_impact,
     computed_at,
-    case
-        when created_at > now() then 'Næste overførsel'
-        else to_char(created_at, 'yyyy-mm-dd')
-    end as transferred_at,
+    to_char(created_at, 'yyyy-mm-dd') as transferred_at,
     unit_gw,
     round(unit_impact_gw, 1) as unit_impact_gw,
     exchange_rate,

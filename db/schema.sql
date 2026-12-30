@@ -5109,9 +5109,9 @@ CREATE VIEW giveffektivt.transfer_overview AS
              LEFT JOIN giveffektivt.bank_transaction b ON (((b.id = a.bank_transaction_id) AND (b.matched_at IS NOT NULL))))
              LEFT JOIN giveffektivt.transfer_history_member m ON ((m.transfer_id = a.transfer_id)))
              LEFT JOIN giveffektivt.transfer_history h ON ((h.id = m.history_id)))
+          WHERE (a.created_at <= now())
         ), grouped AS (
          SELECT (array_agg(allocations.transfer_id ORDER BY allocations.created_at DESC, allocations.transfer_id))[1] AS id,
-            array_agg(DISTINCT (allocations.earmark)::text ORDER BY (allocations.earmark)::text) AS earmark,
             allocations.recipient,
             allocations.unit,
             max(allocations.created_at) AS created_at,
@@ -5179,12 +5179,7 @@ CREATE VIEW giveffektivt.transfer_overview AS
           GROUP BY allocations.posting, allocations.recipient, allocations.unit
         )
  SELECT id,
-    earmark,
-    (
-        CASE
-            WHEN (created_at > now()) THEN 'Forventet: '::text
-            ELSE ''::text
-        END || recipient) AS recipient,
+    (recipient)::text AS recipient,
     unit,
     round(total_dkk) AS total_dkk,
     round(total_usd) AS total_usd,
@@ -5196,10 +5191,7 @@ CREATE VIEW giveffektivt.transfer_overview AS
     round((life_cost_external * exchange_rate), 2) AS life_cost_dkk,
     round(life_impact, 1) AS life_impact,
     computed_at,
-        CASE
-            WHEN (created_at > now()) THEN 'Næste overførsel'::text
-            ELSE to_char(created_at, 'yyyy-mm-dd'::text)
-        END AS transferred_at,
+    to_char(created_at, 'yyyy-mm-dd'::text) AS transferred_at,
     unit_gw,
     round(unit_impact_gw, 1) AS unit_impact_gw,
     exchange_rate,

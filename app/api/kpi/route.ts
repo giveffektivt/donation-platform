@@ -8,7 +8,6 @@ import {
   getTransferOverview,
   getTransferredDistribution,
   getDonationEarmarkLabel,
-  getDonationRecipientPath,
   logError,
   type Kpi,
   type PendingDistribution,
@@ -26,7 +25,7 @@ type KpiResponse = {
   pending_received: HumanFriendlyEarmark<PendingDistribution>[];
   pending_not_received: HumanFriendlyEarmark<PendingDistribution>[];
   transferred: TransferredDistribution[];
-  transfer_overview: HumanFriendlyEarmark<TransferOverview>[];
+  transfer_overview: TransferOverview[];
   collected: TimeDistribution[];
 };
 
@@ -133,10 +132,7 @@ async function getKpiResponse(
         getDonationEarmarkLabel,
       ),
       transferred,
-      transfer_overview: withHumanFriendlyEarmarks(
-        transfer_overview,
-        (earmarks) => earmarks.map(getDonationRecipientPath).join(", "),
-      ),
+      transfer_overview,
       collected,
     };
   } finally {

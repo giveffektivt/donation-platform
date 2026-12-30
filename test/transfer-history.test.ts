@@ -238,7 +238,7 @@ test("Scheduled ECB rates fill reconciled gaps without replacing transfer rates"
   }
 });
 
-test("The public transfer overview merges a payout per recipient and unit, while monthly results keep the earmark split", async () => {
+test("The transfer overview merges past payouts, while monthly results keep earmarks and future transfers", async () => {
   const db = await dbClient();
   try {
     await dbBeginTransaction(db);
@@ -250,21 +250,24 @@ test("The public transfer overview merges a payout per recipient and unit, while
     const { rows: [bank] } = await db.query(`insert into bank_transaction
       (booked, value_date, description, amount, balance, occurrence, kind, matched_at)
       values ('2025-04-04', '2025-04-04', 'HKI payout', -1000, 0, 1, 'bank', now()) returning id`);
-    const { rows: [smart, direct] } = await db.query(`insert into transfer
+    const { rows: [smart, direct, future] } = await db.query(`insert into transfer
       (recipient, earmark, unit, created_at, exchange_rate, unit_cost_external, unit_cost_conversion, bank_transaction_id) values
       ('Helen Keller International', 'smart-fordeling-global', 'A-vitamin', '2025-04-01', 5, 2, 1, $1),
-      ('Helen Keller International', 'a-vitamin', 'A-vitamin', '2025-04-02', 4, 2, 1, $1) returning id`, [bank.id]);
+      ('Helen Keller International', 'a-vitamin', 'A-vitamin', '2025-04-02', 4, 2, 1, $1),
+      ('Helen Keller International', 'smart-fordeling-global', 'A-vitamin', now() + interval '1 month', 5, 2, 1, $1) returning id`, [bank.id]);
     await db.query(`insert into charge_transfer (charge_id, transfer_id, donation_id, earmark, amount)
-      values ($1, $2, $4, 'smart-fordeling-global', 600), ($1, $3, $4, 'a-vitamin', 400)`, [charge.id, smart.id, direct.id, donation.id]);
+      values ($1, $2, $5, 'smart-fordeling-global', 500), ($1, $3, $5, 'a-vitamin', 400),
+      ($1, $4, $5, 'smart-fordeling-global', 100)`, [charge.id, smart.id, direct.id, future.id, donation.id]);
 
-    const { rows: overview } = await db.query(`select id, earmark, total_dkk, total_usd, unit_impact, exchange_rate, sent_at::text, message_internal
-      from transfer_overview where recipient = 'Helen Keller International'`);
-    expect(overview).toEqual([{ id: direct.id, earmark: ["a-vitamin", "smart-fordeling-global"], total_dkk: 1000, total_usd: 220,
-      unit_impact: 110, exchange_rate: null, sent_at: "2025-04-04", message_internal: "HKI payout" }]);
-    const { rows: results } = await db.query(`select earmark, total_dkk, unit_impact from results_monthly_outputs
-      where recipient = 'Helen Keller International' order by total_dkk desc`);
-    expect(results).toEqual([{ earmark: "smart-fordeling-global", total_dkk: 600, unit_impact: 60 },
-      { earmark: "a-vitamin", total_dkk: 400, unit_impact: 50 }]);
+    const { rows: overview } = await db.query(`select id, total_dkk, total_usd, unit_impact, exchange_rate, sent_at::text, message_internal
+      from transfer_overview where recipient in ('Helen Keller International', 'Forventet: Helen Keller International')`);
+    expect(overview).toEqual([{ id: direct.id, total_dkk: 900, total_usd: 200,
+      unit_impact: 100, exchange_rate: null, sent_at: "2025-04-04", message_internal: "HKI payout" }]);
+    const { rows: results } = await db.query(`select recipient, earmark, total_dkk, unit_impact from results_monthly_outputs
+      where recipient in ('Helen Keller International', 'Forventet: Helen Keller International') order by total_dkk desc`);
+    expect(results).toEqual([{ recipient: "Helen Keller International", earmark: "smart-fordeling-global", total_dkk: 500, unit_impact: 50 },
+      { recipient: "Helen Keller International", earmark: "a-vitamin", total_dkk: 400, unit_impact: 50 },
+      { recipient: "Forventet: Helen Keller International", earmark: "smart-fordeling-global", total_dkk: 100, unit_impact: 10 }]);
   } finally {
     await dbRollbackTransaction(db);
     dbRelease(db);
